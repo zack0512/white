@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>沙沙白板 - 線上隨手畫</title>
+    <!-- 引入 Tailwind CSS 以進行現代化響應式排版 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Google Fonts (Inter 與 Noto Sans TC) -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- 引入 Lucide Icons 圖示庫 -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            /* 防止手機端下拉重整與頁面滑動 */
+            overscroll-behavior: none;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* 畫布外層視口 (Viewport) */
+        #viewport {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #e2e8f0;
+            background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+            background-size: 16px 16px;
+            touch-action: none;
+        }
+
+        /* 可縮放與平移的畫布容器 */
+        #canvas-stage {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0;
+            box-shadow: 0 12px 36px -6px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+            transition: background-color 0.25s ease;
+            will-change: transform;
+        }
+
+        /* 白板模式 */
+        .bg-whiteboard {
+            background-color: #ffffff;
+        }
+
+        /* 黑板模式 */
+        .bg-blackboard {
+            background-color: #1e293b;
+        }
+
+        /* 網格紙模式 */
+        .bg-gridboard {
+            background-color: #f8fafc;
+            background-image: 
+                linear-gradient(to right, #e2e8f0 1px, transparent 1px),
+                linear-gradient(to bottom, #e2e8f0 1px, transparent 1px);
+            background-size: 24px 24px;
+        }
+
+        /* 雙層畫布：主畫布與即時預覽層 */
+        #drawing-canvas,
+        #preview-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            touch-action: none;
+        }
+
+        #preview-canvas {
+            pointer-events: none;
+        }
+
+        /* 抓手平移游標狀態 */
+        .cursor-grab {
+            cursor: grab !important;
+        }
+        .cursor-grabbing {
+            cursor: grabbing !important;
+        }
+
+        /* 自訂滑桿樣式 */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        input[type="range"]::-webkit-slider-runnable-track {
+            height: 6px;
+            border-radius: 999px;
+            background: #cbd5e1;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #3b82f6;
+            margin-top: -6px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+            transition: transform 0.15s ease;
+        }
+
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+        }
+
+        /* 隱藏原生 color input 外觀 */
+        input[type="color"] {
+            -webkit-appearance: none;
+            border: none;
+            padding: 0;
+        }
+        input[type="color"]::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+        input[type="color"]::-webkit-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+
+        /* 自訂捲軸隱藏 (用於手機版工具列橫向滑動) */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="w-screen h-screen flex flex-col bg-slate-100 overflow-hidden">
+
+    <!-- 頂部標題與操作列 -->
+    <header class="bg-white border-b border-slate-200 px-3 py-2 sm:px-6 sm:py-2.5 flex items-center justify-between shadow-sm z-30 shrink-0">
+        <!-- 左側品牌標誌 -->
+        <div class="flex items-center gap-2">
+            <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-md">
+                <i data-lucide="pen-tool" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+            </div>
+            <div>
+                <h1 class="text-sm sm:text-base font-bold text-slate-800 leading-tight">沙沙白板</h1>
+                <p class="text-[11px] text-slate-400 hidden sm:block">支援電腦滑鼠與手機觸控繪圖</p>
+            </div>
+        </div>
+
+        <!-- 中間：復原 / 重做 / 清空 -->
+        <div class="flex items-center gap-1 sm:gap-2 bg-slate-100 p-1 rounded-xl">
+            <button id="btn-undo" title="復原 (Ctrl+Z)" disabled
+                class="p-2 rounded-lg text-slate-700 hover:bg-white hover:shadow-sm disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all active:scale-95">
+                <i data-lucide="undo-2" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+            </button>
+            <button id="btn-redo" title="重做 (Ctrl+Y)" disabled
+                class="p-2 rounded-lg text-slate-700 hover:bg-white hover:shadow-sm disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all active:scale-95">
+                <i data-lucide="redo-2" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+            </button>
+            <div class="w-[1px] h-5 bg-slate-300 mx-0.5"></div>
+            <button id="btn-clear" title="清空畫布"
+                class="p-2 rounded-lg text-rose-600 hover:bg-rose-50 hover:shadow-sm transition-all active:scale-95 flex items-center gap-1 text-xs sm:text-sm font-medium">
+                <i data-lucide="trash-2" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+                <span class="hidden md:inline">清空</span>
+            </button>
+        </div>
+
+        <!-- 右側：背景切換與下載 -->
+        <div class="flex items-center gap-1.5 sm:gap-2">
+            <!-- 背景模式切換按鈕 -->
+            <button id="btn-bg-toggle" title="切換背景底色 (白板 / 網格 / 黑板)"
+                class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shadow-sm transition-all active:scale-95 flex items-center gap-1.5 text-xs sm:text-sm font-medium">
+                <i data-lucide="layers" class="w-4 h-4 text-indigo-600"></i>
+                <span id="bg-label" class="hidden sm:inline">白板</span>
+            </button>
+
+            <!-- 匯出 PNG 按鈕 -->
+            <button id="btn-export" title="匯出完整 PNG 圖片"
+                class="p-2 sm:px-4 sm:py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all active:scale-95 flex items-center gap-1.5 text-xs sm:text-sm font-semibold">
+                <i data-lucide="download" class="w-4 h-4"></i>
+                <span class="hidden sm:inline">匯出圖片</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 中央可縮放與平移的畫布視口 -->
+    <main id="viewport" class="flex-1">
+        <!-- 可變形畫布舞台 -->
+        <div id="canvas-stage" class="bg-whiteboard">
+            <!-- 主繪圖層 -->
+            <canvas id="drawing-canvas"></canvas>
+            <!-- 圖案拖曳即時預覽層 -->
+            <canvas id="preview-canvas"></canvas>
+        </div>
+
+        <!-- 右上角浮動縮放控制列 (Zoom & Pan Controls) -->
+        <div class="fixed top-16 right-3 sm:top-20 sm:right-5 z-20 flex items-center gap-1 bg-white/95 backdrop-blur-md border border-slate-200/90 p-1 rounded-2xl shadow-lg shadow-slate-900/5">
+            <button id="btn-zoom-out" title="縮小 (-)"
+                class="p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:scale-95 transition-all">
+                <i data-lucide="zoom-out" class="w-4 h-4"></i>
+            </button>
+            <button id="btn-zoom-reset" title="點擊重置為 100% 置中"
+                class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 active:scale-95 transition-all min-w-[54px] text-center tabular-nums">
+                100%
+            </button>
+            <button id="btn-zoom-in" title="放大 (+)"
+                class="p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:scale-95 transition-all">
+                <i data-lucide="zoom-in" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <!-- 筆刷大小即時預覽浮動圓圈 (調整粗細時顯示) -->
+        <div id="brush-preview-container" class="pointer-events-none fixed inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 z-30">
+            <div class="bg-slate-900/75 backdrop-blur-sm text-white px-4 py-3 rounded-2xl flex flex-col items-center gap-2 shadow-xl">
+                <div class="w-16 h-16 flex items-center justify-center">
+                    <div id="brush-preview-dot" class="rounded-full bg-blue-500 transition-all duration-75"></div>
+                </div>
+                <span id="brush-size-text" class="text-xs font-semibold tracking-wider">4 px</span>
+            </div>
+        </div>
+    </main>
+
+    <!-- 底部浮動繪圖工具列 (自適應手機與電腦) -->
+    <footer class="bg-white border-t border-slate-200 px-3 py-2 sm:py-2.5 z-30 shrink-0 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]">
+        <div class="max-w-6xl mx-auto flex flex-col gap-2">
+            
+            <!-- 第一排：繪圖與基本圖案工具列 -->
+            <div class="w-full flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5">
+                <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <!-- 畫筆 -->
+                    <button data-tool="pen" title="畫筆工具"
+                        class="tool-btn p-2 rounded-lg bg-white text-blue-600 shadow-sm transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="pencil" class="w-4 h-4"></i>
+                        <span class="hidden lg:inline">畫筆</span>
+                    </button>
+                    <!-- 橡皮擦 -->
+                    <button data-tool="eraser" title="橡皮擦工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="eraser" class="w-4 h-4"></i>
+                        <span class="hidden lg:inline">橡皮擦</span>
+                    </button>
+                    <!-- 抓手平移 -->
+                    <button data-tool="pan" title="抓手平移檢視 (可拖曳移動畫布，或按住空白鍵拖曳)"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="hand" class="w-4 h-4"></i>
+                        <span class="hidden lg:inline">平移</span>
+                    </button>
+
+                    <div class="w-[1px] h-5 bg-slate-300 mx-0.5"></div>
+
+                    <!-- 直線 -->
+                    <button data-tool="line" title="直線工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="minus" class="w-4 h-4 -rotate-45"></i>
+                        <span class="hidden xl:inline">直線</span>
+                    </button>
+                    <!-- 箭頭 -->
+                    <button data-tool="arrow" title="箭頭工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">箭頭</span>
+                    </button>
+                    <!-- 矩形 -->
+                    <button data-tool="rect" title="矩形工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="square" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">矩形</span>
+                    </button>
+                    <!-- 圓形/橢圓 -->
+                    <button data-tool="circle" title="圓形 / 橢圓工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="circle" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">圓形</span>
+                    </button>
+                    <!-- 三角形 -->
+                    <button data-tool="triangle" title="三角形工具"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="triangle" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">三角形</span>
+                    </button>
+                </div>
+
+                <!-- 圖案填滿模式切換 (空心描邊 / 實心填滿) -->
+                <div id="shape-fill-wrapper" class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0 transition-opacity">
+                    <button id="btn-fill-stroke" title="圖案空心描邊"
+                        class="px-2.5 py-1.5 rounded-lg bg-white text-blue-600 shadow-sm text-xs font-semibold flex items-center gap-1 transition-all">
+                        <span class="w-3 h-3 rounded-xs border-2 border-current inline-block"></span>
+                        <span>空心</span>
+                    </button>
+                    <button id="btn-fill-solid" title="圖案實心填滿"
+                        class="px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-all">
+                        <span class="w-3 h-3 rounded-xs bg-current inline-block"></span>
+                        <span>實心</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 第二排：顏色選擇與線條粗細控制 -->
+            <div class="w-full flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                <!-- 常用色盤 -->
+                <div id="color-palette" class="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-2 overflow-x-auto no-scrollbar py-0.5">
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button data-color="#1e293b" class="color-btn w-7 h-7 rounded-full bg-[#1e293b] ring-2 ring-offset-2 ring-blue-500 transition-transform active:scale-90" title="經典黑"></button>
+                        <button data-color="#ef4444" class="color-btn w-7 h-7 rounded-full bg-[#ef4444] hover:scale-110 transition-transform active:scale-90" title="亮紅色"></button>
+                        <button data-color="#3b82f6" class="color-btn w-7 h-7 rounded-full bg-[#3b82f6] hover:scale-110 transition-transform active:scale-90" title="天空藍"></button>
+                        <button data-color="#10b981" class="color-btn w-7 h-7 rounded-full bg-[#10b981] hover:scale-110 transition-transform active:scale-90" title="翡翠綠"></button>
+                        <button data-color="#f59e0b" class="color-btn w-7 h-7 rounded-full bg-[#f59e0b] hover:scale-110 transition-transform active:scale-90" title="活力橘"></button>
+                        <button data-color="#8b5cf6" class="color-btn w-7 h-7 rounded-full bg-[#8b5cf6] hover:scale-110 transition-transform active:scale-90" title="夢幻紫"></button>
+                        <button data-color="#ffffff" class="color-btn w-7 h-7 rounded-full bg-white border border-slate-300 hover:scale-110 transition-transform active:scale-90" title="純白色 (適合黑板)"></button>
+                        
+                        <!-- 自訂顏色選擇器 -->
+                        <label title="自訂顏色" class="relative w-7 h-7 rounded-full overflow-hidden cursor-pointer border border-slate-300 shadow-inner flex items-center justify-center hover:scale-110 transition-transform"
+                               style="background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red);">
+                            <input type="color" id="custom-color-picker" value="#ec4899" class="opacity-0 w-full h-full cursor-pointer">
+                        </label>
+                    </div>
+                </div>
+
+                <!-- 畫筆與圖案線條粗細滑桿區 -->
+                <div class="w-full sm:w-64 flex items-center gap-3 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/80">
+                    <i data-lucide="circle" class="w-2.5 h-2.5 text-slate-400 fill-slate-400 shrink-0"></i>
+                    <input type="range" id="brush-size-slider" min="1" max="40" value="4" class="w-full">
+                    <i data-lucide="circle" class="w-5 h-5 text-slate-400 fill-slate-400 shrink-0"></i>
+                    <span id="slider-value-badge" class="text-xs font-bold text-slate-600 w-8 text-right shrink-0">4px</span>
+                </div>
+            </div>
+
+        </div>
+    </footer>
+
+    <!-- 自訂確認清空對話框 (不使用瀏覽器原生 confirm/alert) -->
+    <div id="clear-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-xs hidden items-center justify-center z-50 p-4">
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-100 transform transition-all scale-100">
+            <div class="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+                <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-bold text-slate-800 mb-1">確定要清空畫布嗎？</h3>
+            <p class="text-sm text-slate-500 mb-6">清空後將清除目前畫面上的所有筆跡與圖案（仍可透過「復原」按鈕救回）。</p>
+            <div class="flex items-center justify-end gap-2.5">
+                <button id="modal-cancel" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 transition-colors">
+                    取消
+                </button>
+                <button id="modal-confirm" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-500/20 transition-colors">
+                    確定清空
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 提示訊息 Toast -->
+    <div id="toast-notification" class="fixed top-16 left-1/2 -translate-x-1/2 bg-slate-800 text-white text-xs sm:text-sm font-medium px-4 py-2 rounded-full shadow-lg opacity-0 pointer-events-none transition-all duration-300 z-50 flex items-center gap-2">
+        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+        <span id="toast-message">操作成功</span>
+    </div>
+
+    <script>
+        // 初始化 Lucide 圖示
+        lucide.createIcons();
+
+        // ==================== 應用程式狀態管理 ====================
+        const state = {
+            isDrawing: false,
+            isPanning: false,
+            isSpacePressed: false,
+            tool: 'pen', // 'pen' | 'eraser' | 'pan' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle'
+            shapeFilled: false, // false: 空心描邊, true: 實心填滿
+            color: '#1e293b',
+            brushSize: 4,
+            bgModeIndex: 0, // 0: 白板, 1: 網格紙, 2: 黑板
+            history: [], // 儲存 ImageData 的復原堆疊
+            redoStack: [], // 儲存 ImageData 的重做堆疊
+            maxHistory: 25,
+
+            // 畫布邏輯尺寸 (CSS 像素基準，初始化時設定為視口大小，之後維持穩定不因縮放裁切)
+            logicalWidth: 0,
+            logicalHeight: 0,
+            dpr: window.devicePixelRatio || 1,
+
+            // 檢視變換狀態 (Zoom & Pan)
+            scale: 1,
+            minScale: 0.25,
+            maxScale: 4.0,
+            panX: 0,
+            panY: 0,
+
+            // 單指/滑鼠拖曳起點
+            startCanvasX: 0,
+            startCanvasY: 0,
+            lastCanvasX: 0,
+            lastCanvasY: 0,
+            panStartClientX: 0,
+            panStartClientY: 0,
+            panInitialX: 0,
+            panInitialY: 0,
+
+            // 手機雙指捏合縮放與雙指平移狀態
+            isPinching: false,
+            pinchStartDist: 0,
+            pinchStartScale: 1,
+            pinchStartCenter: { x: 0, y: 0 },
+            pinchStartPan: { x: 0, y: 0 }
+        };
+
+        const bgModes = [
+            { id: 'whiteboard', class: 'bg-whiteboard', label: '白板', exportColor: '#ffffff' },
+            { id: 'gridboard', class: 'bg-gridboard', label: '網格紙', exportColor: '#f8fafc' },
+            { id: 'blackboard', class: 'bg-blackboard', label: '黑板', exportColor: '#1e293b' }
+        ];
+
+        const shapeTools = ['line', 'arrow', 'rect', 'circle', 'triangle'];
+
+        // ==================== DOM 元素選取 ====================
+        const viewport = document.getElementById('viewport');
+        const canvasStage = document.getElementById('canvas-stage');
+        const canvas = document.getElementById('drawing-canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const previewCanvas = document.getElementById('preview-canvas');
+        const previewCtx = previewCanvas.getContext('2d');
+
+        const btnUndo = document.getElementById('btn-undo');
+        const btnRedo = document.getElementById('btn-redo');
+        const btnClear = document.getElementById('btn-clear');
+        const btnBgToggle = document.getElementById('btn-bg-toggle');
+        const bgLabel = document.getElementById('bg-label');
+        const btnExport = document.getElementById('btn-export');
+
+        const btnZoomOut = document.getElementById('btn-zoom-out');
+        const btnZoomReset = document.getElementById('btn-zoom-reset');
+        const btnZoomIn = document.getElementById('btn-zoom-in');
+
+        const toolBtns = document.querySelectorAll('.tool-btn');
+        const shapeFillWrapper = document.getElementById('shape-fill-wrapper');
+        const btnFillStroke = document.getElementById('btn-fill-stroke');
+        const btnFillSolid = document.getElementById('btn-fill-solid');
+
+        const colorBtns = document.querySelectorAll('.color-btn');
+        const customColorPicker = document.getElementById('custom-color-picker');
+        const brushSlider = document.getElementById('brush-size-slider');
+        const sliderValueBadge = document.getElementById('slider-value-badge');
+
+        const previewContainer = document.getElementById('brush-preview-container');
+        const previewDot = document.getElementById('brush-preview-dot');
+        const brushSizeText = document.getElementById('brush-size-text');
+
+        const clearModal = document.getElementById('clear-modal');
+        const modalCancel = document.getElementById('modal-cancel');
+        const modalConfirm = document.getElementById('modal-confirm');
+
+        const toastEl = document.getElementById('toast-notification');
+        const toastMsg = document.getElementById('toast-message');
+
+        // ==================== 畫布初始化與尺寸管理 ====================
+        function initCanvasSize() {
+            const rect = viewport.getBoundingClientRect();
+            state.dpr = window.devicePixelRatio || 1;
+            state.logicalWidth = Math.max(rect.width, 320);
+            state.logicalHeight = Math.max(rect.height, 320);
+
+            canvasStage.style.width = `${state.logicalWidth}px`;
+            canvasStage.style.height = `${state.logicalHeight}px`;
+
+            canvas.width = state.logicalWidth * state.dpr;
+            canvas.height = state.logicalHeight * state.dpr;
+
+            previewCanvas.width = state.logicalWidth * state.dpr;
+            previewCanvas.height = state.logicalHeight * state.dpr;
+
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            previewCtx.lineCap = 'round';
+            previewCtx.lineJoin = 'round';
+
+            resetViewTransform(false);
+        }
+
+        // 當視窗旋轉或尺寸變大時，無損擴展畫布（保留既有繪圖內容）
+        function handleWindowResize() {
+            const rect = viewport.getBoundingClientRect();
+            const newW = Math.max(rect.width, state.logicalWidth);
+            const newH = Math.max(rect.height, state.logicalHeight);
+
+            if (newW > state.logicalWidth || newH > state.logicalHeight) {
+                const tempImage = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                state.logicalWidth = newW;
+                state.logicalHeight = newH;
+
+                canvasStage.style.width = `${state.logicalWidth}px`;
+                canvasStage.style.height = `${state.logicalHeight}px`;
+
+                canvas.width = state.logicalWidth * state.dpr;
+                canvas.height = state.logicalHeight * state.dpr;
+                previewCanvas.width = state.logicalWidth * state.dpr;
+                previewCanvas.height = state.logicalHeight * state.dpr;
+
+                ctx.putImageData(tempImage, 0, 0);
+            }
+            applyStageTransform();
+        }
+
+        // ==================== 縮放與平移變換 (Zoom & Pan) ====================
+        function applyStageTransform() {
+            canvasStage.style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${state.scale})`;
+            btnZoomReset.textContent = `${Math.round(state.scale * 100)}%`;
+        }
+
+        // 以指定螢幕座標 (focalClientX, focalClientY) 為中心進行縮放
+        function zoomAtPoint(newScale, focalClientX, focalClientY) {
+            const clampedScale = Math.min(state.maxScale, Math.max(state.minScale, newScale));
+            if (Math.abs(clampedScale - state.scale) < 0.0001) return;
+
+            const viewportRect = viewport.getBoundingClientRect();
+            const focalX = focalClientX - viewportRect.left;
+            const focalY = focalClientY - viewportRect.top;
+
+            // 計算焦點在原始畫布邏輯座標中的位置
+            const canvasLogicX = (focalX - state.panX) / state.scale;
+            const canvasLogicY = (focalY - state.panY) / state.scale;
+
+            // 調整 panX, panY 使得縮放後該畫布點仍停留在滑鼠/雙指焦點下方
+            state.scale = clampedScale;
+            state.panX = focalX - canvasLogicX * state.scale;
+            state.panY = focalY - canvasLogicY * state.scale;
+
+            applyStageTransform();
+        }
+
+        // 步驟式放大或縮小 (以視口正中央為中心)
+        function stepZoom(deltaFactor) {
+            const viewportRect = viewport.getBoundingClientRect();
+            const centerX = viewportRect.left + viewportRect.width / 2;
+            const centerY = viewportRect.top + viewportRect.height / 2;
+            zoomAtPoint(state.scale * deltaFactor, centerX, centerY);
+        }
+
+        // 重置為 100% 並置中
+        function resetViewTransform(notify = true) {
+            const viewportRect = viewport.getBoundingClientRect();
+            state.scale = 1;
+            state.panX = Math.round((viewportRect.width - state.logicalWidth) / 2);
+            state.panY = Math.round((viewportRect.height - state.logicalHeight) / 2);
+            applyStageTransform();
+            if (notify) {
+                showToast('檢視已重置為 100% 置中');
+            }
+        }
+
+        // ==================== 精準座標轉換 (螢幕座標 -> 畫布內部像素座標) ====================
+        function clientToCanvasCoords(clientX, clientY) {
+            const viewportRect = viewport.getBoundingClientRect();
+            // 1. 轉換為相對於 viewport 的座標
+            const vx = clientX - viewportRect.left;
+            const vy = clientY - viewportRect.top;
+            // 2. 扣除平移並除以縮放倍率，得到畫布邏輯座標 (CSS px)
+            const logicX = (vx - state.panX) / state.scale;
+            const logicY = (vy - state.panY) / state.scale;
+            // 3. 乘上 DPR 轉換為 Canvas 內部高解析度像素座標
+            return {
+                x: logicX * state.dpr,
+                y: logicY * state.dpr
+            };
+        }
+
+        // 計算兩指距離與中心點
+        function getTouchDistance(t1, t2) {
+            const dx = t2.clientX - t1.clientX;
+            const dy = t2.clientY - t1.clientY;
+            return Math.hypot(dx, dy);
+        }
+
+        function getTouchCenter(t1, t2) {
+            return {
+                x: (t1.clientX + t2.clientX) / 2,
+                y: (t1.clientY + t2.clientY) / 2
+            };
+        }
+
+        // ==================== 基本圖案渲染引擎 ====================
+        function renderShape(targetCtx, shapeType, x1, y1, x2, y2) {
+            const lineWidth = state.brushSize * state.dpr;
+            targetCtx.save();
+            targetCtx.globalCompositeOperation = 'source-over';
+            targetCtx.strokeStyle = state.color;
+            targetCtx.fillStyle = state.color;
+            targetCtx.lineWidth = lineWidth;
+            targetCtx.lineCap = 'round';
+            targetCtx.lineJoin = 'round';
+
+            targetCtx.beginPath();
+
+            if (shapeType === 'line') {
+                targetCtx.moveTo(x1, y1);
+                targetCtx.lineTo(x2, y2);
+                targetCtx.stroke();
+            } else if (shapeType === 'arrow') {
+                // 繪製箭身
+                targetCtx.moveTo(x1, y1);
+                targetCtx.lineTo(x2, y2);
+                targetCtx.stroke();
+
+                // 計算箭頭兩翼角度與長度 (隨線條粗細自適應)
+                const angle = Math.atan2(y2 - y1, x2 - x1);
+                const headLength = Math.max(16 * state.dpr, lineWidth * 3.2);
+                const wingAngle = Math.PI / 6; // 30度翼角
+
+                targetCtx.beginPath();
+                targetCtx.moveTo(x2, y2);
+                targetCtx.lineTo(
+                    x2 - headLength * Math.cos(angle - wingAngle),
+                    y2 - headLength * Math.sin(angle - wingAngle)
+                );
+                targetCtx.moveTo(x2, y2);
+                targetCtx.lineTo(
+                    x2 - headLength * Math.cos(angle + wingAngle),
+                    y2 - headLength * Math.sin(angle + wingAngle)
+                );
+                targetCtx.stroke();
+            } else if (shapeType === 'rect') {
+                const left = Math.min(x1, x2);
+                const top = Math.min(y1, y2);
+                const width = Math.abs(x2 - x1);
+                const height = Math.abs(y2 - y1);
+
+                targetCtx.rect(left, top, width, height);
+                if (state.shapeFilled) {
+                    targetCtx.fill();
+                } else {
+                    targetCtx.stroke();
+                }
+            } else if (shapeType === 'circle') {
+                const centerX = (x1 + x2) / 2;
+                const centerY = (y1 + y2) / 2;
+                const radiusX = Math.abs(x2 - x1) / 2;
+                const radiusY = Math.abs(y2 - y1) / 2;
+
+                targetCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, Math.PI * 2);
+                if (state.shapeFilled) {
+                    targetCtx.fill();
+                } else {
+                    targetCtx.stroke();
+                }
+            } else if (shapeType === 'triangle') {
+                // 等腰三角形：頂點在上方水平中點，底邊在下方兩角
+                const topX = (x1 + x2) / 2;
+                const topY = y1;
+                const leftX = x1;
+                const rightX = x2;
+                const bottomY = y2;
+
+                targetCtx.moveTo(topX, topY);
+                targetCtx.lineTo(rightX, bottomY);
+                targetCtx.lineTo(leftX, bottomY);
+                targetCtx.closePath();
+
+                if (state.shapeFilled) {
+                    targetCtx.fill();
+                } else {
+                    targetCtx.stroke();
+                }
+            }
+
+            targetCtx.restore();
+        }
+
+        // ==================== 繪圖與平移互動處理 ====================
+        function configureBrushContext(targetCtx) {
+            targetCtx.lineWidth = state.brushSize * state.dpr;
+            targetCtx.lineCap = 'round';
+            targetCtx.lineJoin = 'round';
+
+            if (state.tool === 'eraser') {
+                targetCtx.globalCompositeOperation = 'destination-out';
+                targetCtx.strokeStyle = 'rgba(0,0,0,1)';
+                targetCtx.fillStyle = 'rgba(0,0,0,1)';
+            } else {
+                targetCtx.globalCompositeOperation = 'source-over';
+                targetCtx.strokeStyle = state.color;
+                targetCtx.fillStyle = state.color;
+            }
+        }
+
+        function handlePointerDown(clientX, clientY, isMiddleButton = false) {
+            // 若處於抓手工具、按住空白鍵或滑鼠中鍵，進入平移模式
+            if (state.tool === 'pan' || state.isSpacePressed || isMiddleButton) {
+                state.isPanning = true;
+                state.panStartClientX = clientX;
+                state.panStartClientY = clientY;
+                state.panInitialX = state.panX;
+                state.panInitialY = state.panY;
+                viewport.classList.add('cursor-grabbing');
+                return;
+            }
+
+            state.isDrawing = true;
+            const pos = clientToCanvasCoords(clientX, clientY);
+            state.startCanvasX = pos.x;
+            state.startCanvasY = pos.y;
+            state.lastCanvasX = pos.x;
+            state.lastCanvasY = pos.y;
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                configureBrushContext(ctx);
+                ctx.beginPath();
+                ctx.arc(pos.x, pos.y, (state.brushSize * state.dpr) / 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(pos.x, pos.y);
+            } else if (shapeTools.includes(state.tool)) {
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            }
+        }
+
+        function handlePointerMove(clientX, clientY) {
+            if (state.isPanning) {
+                const dx = clientX - state.panStartClientX;
+                const dy = clientY - state.panStartClientY;
+                state.panX = state.panInitialX + dx;
+                state.panY = state.panInitialY + dy;
+                applyStageTransform();
+                return;
+            }
+
+            if (!state.isDrawing) return;
+
+            const pos = clientToCanvasCoords(clientX, clientY);
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                configureBrushContext(ctx);
+                const midX = (state.lastCanvasX + pos.x) / 2;
+                const midY = (state.lastCanvasY + pos.y) / 2;
+                ctx.quadraticCurveTo(state.lastCanvasX, state.lastCanvasY, midX, midY);
+                ctx.stroke();
+                state.lastCanvasX = pos.x;
+                state.lastCanvasY = pos.y;
+            } else if (shapeTools.includes(state.tool)) {
+                // 清空預覽層並即時繪製圖案輪廓
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                renderShape(previewCtx, state.tool, state.startCanvasX, state.startCanvasY, pos.x, pos.y);
+                state.lastCanvasX = pos.x;
+                state.lastCanvasY = pos.y;
+            }
+        }
+
+        function handlePointerUp() {
+            if (state.isPanning) {
+                state.isPanning = false;
+                viewport.classList.remove('cursor-grabbing');
+                return;
+            }
+
+            if (!state.isDrawing) return;
+            state.isDrawing = false;
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                ctx.closePath();
+                saveHistoryState();
+            } else if (shapeTools.includes(state.tool)) {
+                // 清除預覽層並將最終圖案正式繪製到主畫布
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                const dist = Math.hypot(state.lastCanvasX - state.startCanvasX, state.lastCanvasY - state.startCanvasY);
+                if (dist > 1) {
+                    renderShape(ctx, state.tool, state.startCanvasX, state.startCanvasY, state.lastCanvasX, state.lastCanvasY);
+                    saveHistoryState();
+                }
+            }
+        }
+
+        // ==================== 復原 (Undo) 與 重做 (Redo) 管理 ====================
+        function saveHistoryState() {
+            try {
+                const currentData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                state.history.push(currentData);
+                if (state.history.length > state.maxHistory) {
+                    state.history.shift();
+                }
+                state.redoStack = [];
+                updateHistoryButtons();
+            } catch (err) {
+                console.error('儲存歷史紀錄失敗:', err);
+            }
+        }
+
+        function undo() {
+            if (state.history.length <= 1) return;
+            const currentState = state.history.pop();
+            state.redoStack.push(currentState);
+            const previousState = state.history[state.history.length - 1];
+            ctx.putImageData(previousState, 0, 0);
+            updateHistoryButtons();
+        }
+
+        function redo() {
+            if (state.redoStack.length === 0) return;
+            const nextState = state.redoStack.pop();
+            state.history.push(nextState);
+            ctx.putImageData(nextState, 0, 0);
+            updateHistoryButtons();
+        }
+
+        function updateHistoryButtons() {
+            btnUndo.disabled = state.history.length <= 1;
+            btnRedo.disabled = state.redoStack.length === 0;
+        }
+
+        // ==================== 工具與 UI 狀態切換 ====================
+        function setTool(toolName) {
+            state.tool = toolName;
+
+            // 更新工具按鈕樣式
+            toolBtns.forEach(btn => {
+                if (btn.dataset.tool === toolName) {
+                    btn.className = 'tool-btn p-2 rounded-lg bg-white text-blue-600 shadow-sm transition-all flex items-center gap-1 text-xs font-semibold';
+                } else {
+                    btn.className = 'tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold';
+                }
+            });
+
+            // 更新游標與空心/實心切換列狀態
+            viewport.classList.remove('cursor-grab', 'cursor-grabbing');
+            if (toolName === 'pan') {
+                viewport.classList.add('cursor-grab');
+                canvas.style.cursor = 'grab';
+            } else if (toolName === 'eraser') {
+                canvas.style.cursor = 'cell';
+            } else {
+                canvas.style.cursor = 'crosshair';
+            }
+
+            // 只有封閉圖案（矩形、圓形、三角形）需要強調空心/實心模式
+            const isClosedShape = ['rect', 'circle', 'triangle'].includes(toolName);
+            if (isClosedShape) {
+                shapeFillWrapper.classList.remove('opacity-45');
+            } else {
+                shapeFillWrapper.classList.add('opacity-45');
+            }
+        }
+
+        function setShapeFilled(filled) {
+            state.shapeFilled = filled;
+            if (filled) {
+                btnFillSolid.className = 'px-2.5 py-1.5 rounded-lg bg-white text-blue-600 shadow-sm text-xs font-semibold flex items-center gap-1 transition-all';
+                btnFillStroke.className = 'px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-all';
+            } else {
+                btnFillStroke.className = 'px-2.5 py-1.5 rounded-lg bg-white text-blue-600 shadow-sm text-xs font-semibold flex items-center gap-1 transition-all';
+                btnFillSolid.className = 'px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-all';
+            }
+        }
+
+        function selectColor(colorHex, activeBtn = null) {
+            state.color = colorHex;
+            // 若目前在橡皮擦或平移工具，選色時自動切回畫筆
+            if (state.tool === 'eraser' || state.tool === 'pan') {
+                setTool('pen');
+            }
+
+            colorBtns.forEach(btn => {
+                btn.classList.remove('ring-2', 'ring-offset-2', 'ring-blue-500');
+            });
+            if (activeBtn) {
+                activeBtn.classList.add('ring-2', 'ring-offset-2', 'ring-blue-500');
+            }
+        }
+
+        let previewTimeout;
+        function updateBrushSize(newSize) {
+            state.brushSize = parseInt(newSize, 10);
+            sliderValueBadge.textContent = `${state.brushSize}px`;
+            brushSizeText.textContent = `${state.brushSize} px`;
+
+            previewDot.style.width = `${state.brushSize}px`;
+            previewDot.style.height = `${state.brushSize}px`;
+            previewDot.style.backgroundColor = state.tool === 'eraser' ? '#94a3b8' : state.color;
+
+            previewContainer.classList.remove('opacity-0');
+            clearTimeout(previewTimeout);
+            previewTimeout = setTimeout(() => {
+                previewContainer.classList.add('opacity-0');
+            }, 600);
+        }
+
+        function toggleBackground() {
+            const currentBg = bgModes[state.bgModeIndex];
+            canvasStage.classList.remove(currentBg.class);
+
+            state.bgModeIndex = (state.bgModeIndex + 1) % bgModes.length;
+            const nextBg = bgModes[state.bgModeIndex];
+
+            canvasStage.classList.add(nextBg.class);
+            bgLabel.textContent = nextBg.label;
+
+            if (nextBg.id === 'blackboard' && state.color === '#1e293b') {
+                const whiteBtn = document.querySelector('[data-color="#ffffff"]');
+                selectColor('#ffffff', whiteBtn);
+                showToast('已切換至黑板模式，並自動為您選取白色粉筆');
+            } else if (nextBg.id !== 'blackboard' && state.color === '#ffffff') {
+                const blackBtn = document.querySelector('[data-color="#1e293b"]');
+                selectColor('#1e293b', blackBtn);
+                showToast(`已切換至${nextBg.label}模式`);
+            } else {
+                showToast(`已切換至${nextBg.label}模式`);
+            }
+        }
+
+        // 匯出完整原始畫布為 PNG 圖片 (不受當前檢視縮放或平移裁切影響)
+        function exportToPNG() {
+            try {
+                const exportCanvas = document.createElement('canvas');
+                exportCanvas.width = canvas.width;
+                exportCanvas.height = canvas.height;
+                const exportCtx = exportCanvas.getContext('2d');
+
+                const currentBg = bgModes[state.bgModeIndex];
+                exportCtx.fillStyle = currentBg.exportColor;
+                exportCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+                if (currentBg.id === 'gridboard') {
+                    const step = 24 * state.dpr;
+                    exportCtx.strokeStyle = '#e2e8f0';
+                    exportCtx.lineWidth = 1 * state.dpr;
+                    exportCtx.beginPath();
+                    for (let x = 0; x <= exportCanvas.width; x += step) {
+                        exportCtx.moveTo(x, 0);
+                        exportCtx.lineTo(x, exportCanvas.height);
+                    }
+                    for (let y = 0; y <= exportCanvas.height; y += step) {
+                        exportCtx.moveTo(0, y);
+                        exportCtx.lineTo(exportCanvas.width, y);
+                    }
+                    exportCtx.stroke();
+                }
+
+                // 完整繪製原始尺寸的主畫布內容
+                exportCtx.drawImage(canvas, 0, 0);
+
+                const dataURL = exportCanvas.toDataURL('image/png');
+                const link = document.createElement('a');
+                const now = new Date();
+                const datePart = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+                const timePart = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+                link.download = `沙沙白板_${datePart}_${timePart}.png`;
+                link.href = dataURL;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+
+                showToast('完整畫布已成功匯出下載！');
+            } catch (err) {
+                console.error('匯出失敗:', err);
+                showToast('匯出圖片時發生錯誤');
+            }
+        }
+
+        let toastTimer;
+        function showToast(message) {
+            toastMsg.textContent = message;
+            toastEl.classList.remove('opacity-0', '-translate-y-2');
+            toastEl.classList.add('opacity-100', 'translate-y-0');
+
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toastEl.classList.remove('opacity-100', 'translate-y-0');
+                toastEl.classList.add('opacity-0', '-translate-y-2');
+            }, 2200);
+        }
+
+        // ==================== 事件監聽綁定 ====================
+        // 1. 滑鼠事件 (綁定在 viewport 上，確保放大縮小時視口任何角落皆可操作)
+        viewport.addEventListener('mousedown', (e) => {
+            if (e.button === 1) e.preventDefault(); // 防止中鍵預設捲動圖示
+            handlePointerDown(e.clientX, e.clientY, e.button === 1);
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            handlePointerMove(e.clientX, e.clientY);
+        });
+
+        window.addEventListener('mouseup', () => {
+            handlePointerUp();
+        });
+
+        // 2. 電腦滑鼠滾輪縮放 (支援直接滾輪縮放與 Ctrl + 滾輪縮放)
+        viewport.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const zoomIntensity = e.ctrlKey ? 0.012 : 0.0018;
+            const scaleFactor = Math.exp(-e.deltaY * zoomIntensity);
+            zoomAtPoint(state.scale * scaleFactor, e.clientX, e.clientY);
+        }, { passive: false });
+
+        // 3. 手機與平板觸控事件 (支援單指繪圖 + 雙指捏合縮放與雙指平移)
+        viewport.addEventListener('touchstart', (e) => {
+            if (e.cancelable) e.preventDefault();
+
+            if (e.touches.length === 2) {
+                // 雙指觸控：中斷未完成的單指筆畫，啟動雙指縮放與平移
+                if (state.isDrawing) {
+                    state.isDrawing = false;
+                    previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                    // 還原到雙指觸碰前的最後一步歷史畫面，避免誤觸留下一點
+                    if (state.history.length > 0) {
+                        ctx.putImageData(state.history[state.history.length - 1], 0, 0);
+                    }
+                }
+                state.isPanning = false;
+                state.isPinching = true;
+
+                const t1 = e.touches[0];
+                const t2 = e.touches[1];
+                state.pinchStartDist = getTouchDistance(t1, t2);
+                state.pinchStartScale = state.scale;
+                state.pinchStartCenter = getTouchCenter(t1, t2);
+                state.pinchStartPan = { x: state.panX, y: state.panY };
+            } else if (e.touches.length === 1 && !state.isPinching) {
+                const t = e.touches[0];
+                handlePointerDown(t.clientX, t.clientY, false);
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchmove', (e) => {
+            if (e.cancelable) e.preventDefault();
+
+            if (e.touches.length === 2 && state.isPinching) {
+                const t1 = e.touches[0];
+                const t2 = e.touches[1];
+                const currentDist = getTouchDistance(t1, t2);
+                const currentCenter = getTouchCenter(t1, t2);
+
+                if (state.pinchStartDist > 0) {
+                    const rawScale = state.pinchStartScale * (currentDist / state.pinchStartDist);
+                    const newScale = Math.min(state.maxScale, Math.max(state.minScale, rawScale));
+
+                    const viewportRect = viewport.getBoundingClientRect();
+                    const startFocusX = state.pinchStartCenter.x - viewportRect.left;
+                    const startFocusY = state.pinchStartCenter.y - viewportRect.top;
+                    const curFocusX = currentCenter.x - viewportRect.left;
+                    const curFocusY = currentCenter.y - viewportRect.top;
+
+                    // 雙指中心點在畫布上的邏輯座標
+                    const canvasLogicX = (startFocusX - state.pinchStartPan.x) / state.pinchStartScale;
+                    const canvasLogicY = (startFocusY - state.pinchStartPan.y) / state.pinchStartScale;
+
+                    state.scale = newScale;
+                    state.panX = curFocusX - canvasLogicX * newScale;
+                    state.panY = curFocusY - canvasLogicY * newScale;
+                    applyStageTransform();
+                }
+            } else if (e.touches.length === 1 && !state.isPinching) {
+                const t = e.touches[0];
+                handlePointerMove(t.clientX, t.clientY);
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchend', (e) => {
+            if (e.cancelable) e.preventDefault();
+
+            if (e.touches.length < 2) {
+                state.isPinching = false;
+            }
+            if (e.touches.length === 0) {
+                handlePointerUp();
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchcancel', () => {
+            state.isPinching = false;
+            handlePointerUp();
+        });
+
+        // 4. 工具按鈕事件
+        toolBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                setTool(btn.dataset.tool);
+            });
+        });
+
+        btnFillStroke.addEventListener('click', () => setShapeFilled(false));
+        btnFillSolid.addEventListener('click', () => setShapeFilled(true));
+
+        // 5. 縮放控制按鈕事件
+        btnZoomIn.addEventListener('click', () => stepZoom(1.25));
+        btnZoomOut.addEventListener('click', () => stepZoom(0.8));
+        btnZoomReset.addEventListener('click', () => resetViewTransform(true));
+
+        // 6. 色盤與滑桿事件
+        colorBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                selectColor(btn.dataset.color, btn);
+            });
+        });
+
+        customColorPicker.addEventListener('input', (e) => {
+            selectColor(e.target.value, null);
+        });
+
+        brushSlider.addEventListener('input', (e) => {
+            updateBrushSize(e.target.value);
+        });
+
+        // 7. 復原 / 重做 / 背景切換 / 匯出事件
+        btnUndo.addEventListener('click', undo);
+        btnRedo.addEventListener('click', redo);
+        btnBgToggle.addEventListener('click', toggleBackground);
+        btnExport.addEventListener('click', exportToPNG);
+
+        // 8. 清空畫布對話框邏輯
+        btnClear.addEventListener('click', () => {
+            clearModal.classList.remove('hidden');
+            clearModal.classList.add('flex');
+        });
+
+        modalCancel.addEventListener('click', () => {
+            clearModal.classList.add('hidden');
+            clearModal.classList.remove('flex');
+        });
+
+        modalConfirm.addEventListener('click', () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            saveHistoryState();
+            clearModal.classList.add('hidden');
+            clearModal.classList.remove('flex');
+            showToast('畫布已清空');
+        });
+
+        clearModal.addEventListener('click', (e) => {
+            if (e.target === clearModal) {
+                clearModal.classList.add('hidden');
+                clearModal.classList.remove('flex');
+            }
+        });
+
+        // 9. 電腦版鍵盤快捷鍵支援 (Ctrl+Z / Ctrl+Y / 空白鍵臨時平移 / + - 縮放)
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && !e.repeat && document.activeElement.tagName !== 'INPUT') {
+                e.preventDefault();
+                state.isSpacePressed = true;
+                viewport.classList.add('cursor-grab');
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                if (e.shiftKey) {
+                    redo();
+                } else {
+                    undo();
+                }
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+                e.preventDefault();
+                redo();
+            } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+                e.preventDefault();
+                stepZoom(1.25);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+                e.preventDefault();
+                stepZoom(0.8);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+                e.preventDefault();
+                resetViewTransform(true);
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') {
+                state.isSpacePressed = false;
+                if (state.tool !== 'pan') {
+                    viewport.classList.remove('cursor-grab', 'cursor-grabbing');
+                }
+            }
+        });
+
+        // 視窗大小改變時無損調整
+        window.addEventListener('resize', handleWindowResize);
+
+        // 頁面載入完成後初始化畫布與初始空白歷史紀錄
+        window.onload = function () {
+            initCanvasSize();
+            saveHistoryState();
+            setTool('pen');
+        };
+    </script>
+</body>
+</html>
