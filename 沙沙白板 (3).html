@@ -1,0 +1,3293 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>沙沙白板 - 線上隨手畫</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Google Fonts (Inter 與 Noto Sans TC) -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- 引入 Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            overscroll-behavior: none;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* 畫布外層視口 */
+        #viewport {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #e2e8f0;
+            background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+            background-size: 16px 16px;
+            touch-action: none;
+        }
+
+        /* 可縮放與平移的畫布舞台 */
+        #canvas-stage {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0;
+            box-shadow: 0 12px 36px -6px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+            transition: background-color 0.25s ease;
+            will-change: transform;
+        }
+
+        /* 三種背景模式：白板、方格、黑板 */
+        .bg-whiteboard {
+            background-color: #ffffff;
+        }
+
+        .bg-gridboard {
+            background-color: #ffffff;
+            background-image:
+                linear-gradient(to right, #e2e8f0 1px, transparent 1px),
+                linear-gradient(to bottom, #e2e8f0 1px, transparent 1px);
+            background-size: 24px 24px;
+        }
+
+        .bg-blackboard {
+            background-color: #1e293b;
+            background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0);
+            background-size: 20px 20px;
+        }
+
+        /* 畫布圖層堆疊：
+           z-1: 背景層 (canvas-stage CSS)
+           z-2: #objects-layer (可自由移動與調整大小的圖片與文字物件層)
+           z-3: #drawing-canvas (高解析度手繪筆跡與幾何圖形層)
+           z-4: #preview-canvas (幾何圖形即時拖曳預覽層)
+           z-5: #selection-overlay-layer (選取框、控制點 Handles 與浮動微型工具列，始終位於最上方方便點選)
+        */
+        #objects-layer,
+        #drawing-canvas,
+        #preview-canvas,
+        #selection-overlay-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            touch-action: none;
+        }
+
+        #objects-layer {
+            z-index: 2;
+            overflow: hidden;
+            pointer-events: none;
+        }
+
+        #drawing-canvas {
+            z-index: 3;
+            pointer-events: none;
+        }
+
+        #preview-canvas {
+            z-index: 4;
+            pointer-events: none;
+        }
+
+        #selection-overlay-layer {
+            z-index: 5;
+            pointer-events: none;
+        }
+
+        /* 獨立圖片與文字物件樣式 */
+        .canvas-item {
+            position: absolute;
+            box-sizing: border-box;
+            transform-origin: center center;
+            pointer-events: auto;
+        }
+
+        .canvas-item.no-pointer {
+            pointer-events: none !important;
+        }
+
+        .canvas-text-display {
+            width: 100%;
+            height: 100%;
+            white-space: pre-wrap;
+            word-break: break-word;
+            line-height: 1.4;
+            padding: 6px 8px;
+            box-sizing: border-box;
+        }
+
+        .canvas-text-editor {
+            width: 100%;
+            height: 100%;
+            background: rgba(255, 255, 255, 0.12);
+            backdrop-filter: blur(2px);
+            border: 2px dashed #3b82f6;
+            border-radius: 6px;
+            resize: none;
+            outline: none;
+            padding: 6px 8px;
+            box-sizing: border-box;
+            line-height: 1.4;
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            user-select: text;
+            -webkit-user-select: text;
+        }
+
+        /* 選取外框與加大觸控熱區的控制點 Handles */
+        .selection-box {
+            position: absolute;
+            border: 2px solid #3b82f6;
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+            pointer-events: none;
+            box-sizing: border-box;
+        }
+
+        .selection-box.locked {
+            border-color: #f59e0b;
+            border-style: dashed;
+        }
+
+        .resize-handle {
+            position: absolute;
+            width: 28px;
+            height: 28px;
+            margin-left: -14px;
+            margin-top: -14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+            touch-action: none;
+            z-index: 10;
+        }
+
+        .resize-handle::after {
+            content: '';
+            width: 12px;
+            height: 12px;
+            background: #ffffff;
+            border: 2.5px solid #2563eb;
+            border-radius: 50%;
+            box-shadow: 0 2px 5px rgba(15, 23, 42, 0.25);
+            transition: transform 0.12s ease;
+        }
+
+        .resize-handle:hover::after,
+        .resize-handle:active::after {
+            transform: scale(1.25);
+            background: #dbeafe;
+        }
+
+        .handle-nw { top: 0%; left: 0%; cursor: nwse-resize; }
+        .handle-n  { top: 0%; left: 50%; cursor: ns-resize; }
+        .handle-ne { top: 0%; left: 100%; cursor: nesw-resize; }
+        .handle-e  { top: 50%; left: 100%; cursor: ew-resize; }
+        .handle-se { top: 100%; left: 100%; cursor: nwse-resize; }
+        .handle-s  { top: 100%; left: 50%; cursor: ns-resize; }
+        .handle-sw { top: 100%; left: 0%; cursor: nesw-resize; }
+        .handle-w  { top: 50%; left: 0%; cursor: ew-resize; }
+
+        /* 物件上方浮動微型工具列 */
+        .item-floating-toolbar {
+            position: absolute;
+            left: 50%;
+            top: -50px;
+            transform: translateX(-50%);
+            pointer-events: auto;
+            white-space: nowrap;
+            z-index: 20;
+        }
+
+        .cursor-grab { cursor: grab !important; }
+        .cursor-grabbing { cursor: grabbing !important; }
+        .cursor-text { cursor: text !important; }
+
+        /* 自訂滑桿樣式 */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        input[type="range"]::-webkit-slider-runnable-track {
+            height: 6px;
+            border-radius: 999px;
+            background: #cbd5e1;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #3b82f6;
+            margin-top: -6px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+            transition: transform 0.15s ease;
+        }
+
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+        }
+
+        input[type="color"] {
+            -webkit-appearance: none;
+            border: none;
+            padding: 0;
+        }
+        input[type="color"]::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+        input[type="color"]::-webkit-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        @keyframes pulseGlow {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.35); }
+            50% { box-shadow: 0 0 0 6px rgba(139, 92, 246, 0); }
+        }
+        .auto-shape-active {
+            animation: pulseGlow 2.4s infinite;
+        }
+    </style>
+</head>
+<body class="w-screen h-screen flex flex-col bg-slate-100 overflow-hidden">
+
+    <!-- 頂部工具列：品牌名稱 + 白板/方格/黑板切換 + 縮時回放 + 多圖上傳/存專案/匯出圖片 -->
+    <header class="bg-white border-b border-slate-200 px-2.5 sm:px-4 py-2 z-30 shrink-0 shadow-xs">
+        <div class="max-w-7xl mx-auto flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            
+            <!-- 左側：品牌標示與「白板 / 方格 / 黑板」獨立切換群組 -->
+            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+                <div class="flex items-center gap-1.5">
+                    <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                        <i data-lucide="palette" class="w-4 h-4"></i>
+                    </div>
+                    <h1 class="text-sm sm:text-base font-bold text-slate-800 tracking-tight whitespace-nowrap">沙沙白板</h1>
+                </div>
+
+                <!-- 背景模式切換按鈕組 -->
+                <div class="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 shrink-0" role="group" aria-label="畫布背景切換">
+                    <button type="button" data-bg="whiteboard"
+                        class="bg-mode-btn px-2 sm:px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 bg-white text-blue-600 shadow-xs">
+                        <span class="w-2.5 h-2.5 rounded-full bg-white border border-slate-300 inline-block"></span>
+                        <span>白板</span>
+                    </button>
+                    <button type="button" data-bg="gridboard"
+                        class="bg-mode-btn px-2 sm:px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 text-slate-600 hover:text-slate-900">
+                        <i data-lucide="grid" class="w-3 h-3"></i>
+                        <span>方格</span>
+                    </button>
+                    <button type="button" data-bg="blackboard"
+                        class="bg-mode-btn px-2 sm:px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 text-slate-600 hover:text-slate-900">
+                        <span class="w-2.5 h-2.5 rounded-full bg-slate-800 inline-block"></span>
+                        <span>黑板</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 右側：縮時回放、上傳圖片(支援多張)/開啟專案、存專案、匯出圖片 -->
+            <div class="flex items-center gap-1.5 shrink-0">
+                <input type="file" id="file-input" multiple accept="image/*,.shasha,.json" class="hidden">
+
+                <!-- 🎬 縮時回放按鈕 -->
+                <button type="button" id="btn-timelapse" title="觀看繪圖過程縮時錄影並匯出影片"
+                    class="px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 shadow-2xs transition-all active:scale-95 flex items-center gap-1 text-xs font-semibold">
+                    <i data-lucide="film" class="w-3.5 h-3.5 text-indigo-600"></i>
+                    <span>縮時回放</span>
+                    <span id="timelapse-count-badge" class="ml-0.5 px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px] font-bold tabular-nums">0</span>
+                </button>
+
+                <!-- 一次上傳多張圖片 / 開啟舊專案 -->
+                <button type="button" id="btn-open-file" title="一次選取多張圖片上傳 (PNG/JPG/WebP/SVG) 或開啟 .shasha 專案檔"
+                    class="px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50/90 text-amber-800 hover:bg-amber-100 shadow-2xs transition-all active:scale-95 flex items-center gap-1 text-xs font-semibold">
+                    <i data-lucide="images" class="w-3.5 h-3.5 text-amber-600"></i>
+                    <span>上傳圖片 / 舊檔</span>
+                </button>
+
+                <button type="button" id="btn-save-project" title="儲存可保留圖層、文字與圖片的 .shasha 專案檔"
+                    class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shadow-2xs transition-all active:scale-95 flex items-center gap-1 text-xs font-semibold">
+                    <i data-lucide="save" class="w-3.5 h-3.5 text-emerald-600"></i>
+                    <span class="hidden sm:inline">存專案</span>
+                </button>
+
+                <button type="button" id="btn-export" title="將背景、圖片、筆跡與文字完整匯出為 PNG 圖片"
+                    class="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-500/20 transition-all active:scale-95 flex items-center gap-1 text-xs font-semibold">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span>匯出圖片</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 中央可縮放與平移的畫布視口 -->
+    <main id="viewport" class="flex-1">
+        <!-- 可變形畫布舞台 (第 1 層背景透過 CSS 類別渲染) -->
+        <div id="canvas-stage" class="bg-whiteboard">
+            <!-- 第 2 層：獨立可調整大小的圖片與文字物件層 -->
+            <div id="objects-layer"></div>
+            <!-- 第 3 層：主繪圖層 (手繪筆跡與幾何圖形) -->
+            <canvas id="drawing-canvas"></canvas>
+            <!-- 第 4 層：基本圖案即時預覽層 -->
+            <canvas id="preview-canvas"></canvas>
+            <!-- 第 5 層：選取框、八向縮放控制點與物件浮動工具列 -->
+            <div id="selection-overlay-layer"></div>
+        </div>
+
+        <!-- 左上角物件數量與操作提示徽章 -->
+        <div id="objects-status-badge" class="hidden fixed top-14 left-3 sm:top-16 sm:left-4 z-20 items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200/90 px-2.5 py-1 rounded-xl shadow-md text-xs font-medium text-slate-700">
+            <i data-lucide="layers" class="w-3.5 h-3.5 text-blue-600 shrink-0"></i>
+            <span id="objects-status-text">0 個圖片/文字物件</span>
+        </div>
+
+        <!-- 右上角浮動縮放與抓手平移控制列 (25% - 400%) -->
+        <div class="fixed top-14 right-3 sm:top-16 sm:right-4 z-20 flex items-center gap-0.5 bg-white/95 backdrop-blur-md border border-slate-200/90 p-1 rounded-2xl shadow-lg shadow-slate-900/5">
+            <button type="button" id="btn-zoom-out" title="縮小 (-)"
+                class="p-1.5 sm:p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:scale-95 transition-all">
+                <i data-lucide="zoom-out" class="w-4 h-4"></i>
+            </button>
+            <button type="button" id="btn-zoom-reset" title="點擊重置為 100% 置中"
+                class="px-2 py-1 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 active:scale-95 transition-all min-w-[48px] text-center tabular-nums">
+                100%
+            </button>
+            <button type="button" id="btn-zoom-in" title="放大 (+)"
+                class="p-1.5 sm:p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:scale-95 transition-all">
+                <i data-lucide="zoom-in" class="w-4 h-4"></i>
+            </button>
+            <div class="w-[1px] h-5 bg-slate-200 mx-0.5"></div>
+            <button type="button" id="btn-pan-toggle" data-tool="pan" title="抓手平移工具 (或按住空白鍵拖曳)"
+                class="tool-btn p-1.5 sm:p-2 rounded-xl text-slate-600 hover:bg-slate-100 active:scale-95 transition-all">
+                <i data-lucide="hand" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <!-- ✨ 形狀自動辨識浮動通知與「還原手繪」按鈕 -->
+        <div id="autoshape-banner" class="fixed top-14 left-1/2 -translate-x-1/2 z-30 hidden items-center gap-2 bg-slate-900/92 backdrop-blur-md text-white px-3.5 py-2 rounded-2xl shadow-xl border border-white/10 text-xs sm:text-sm">
+            <span class="flex items-center gap-1.5 font-medium">
+                <i data-lucide="sparkles" class="w-4 h-4 text-amber-400"></i>
+                <span id="autoshape-banner-text">已自動辨識為：圓形</span>
+            </span>
+            <button type="button" id="btn-revert-handdrawn"
+                class="px-2.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-amber-300 font-semibold text-xs transition-colors active:scale-95">
+                還原手繪
+            </button>
+        </div>
+
+        <!-- 筆刷/字體大小即時中心圓點預覽 -->
+        <div id="brush-preview-container" class="pointer-events-none fixed inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 z-30">
+            <div class="bg-slate-900/80 backdrop-blur-sm text-white px-4 py-3 rounded-2xl flex flex-col items-center gap-2 shadow-xl">
+                <div class="w-16 h-16 flex items-center justify-center">
+                    <div id="brush-preview-dot" class="rounded-full bg-blue-500 transition-all duration-75"></div>
+                </div>
+                <span id="brush-size-text" class="text-xs font-semibold tracking-wider">4 px</span>
+            </div>
+        </div>
+
+        <!-- 拖曳檔案進入視口提示遮罩 -->
+        <div id="drop-overlay" class="pointer-events-none fixed inset-0 bg-blue-600/15 backdrop-blur-xs border-4 border-dashed border-blue-500 hidden items-center justify-center z-40">
+            <div class="bg-white/95 px-6 py-5 rounded-3xl shadow-2xl flex flex-col items-center gap-2 text-center">
+                <div class="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center">
+                    <i data-lucide="file-up" class="w-6 h-6"></i>
+                </div>
+                <p class="text-base font-bold text-slate-800">放開以批量匯入圖片或開啟專案</p>
+                <p class="text-xs text-slate-500">支援一次拖曳多張 PNG、JPG、WebP、SVG 圖片或 .shasha 專案檔</p>
+            </div>
+        </div>
+    </main>
+
+    <!-- 底部繪圖與物件工具列 -->
+    <footer class="bg-white border-t border-slate-200 px-2.5 sm:px-4 py-2 z-30 shrink-0 shadow-[0_-4px_12px_rgba(0,0,0,0.03)]">
+        <div class="max-w-6xl mx-auto flex flex-col gap-2">
+            
+            <!-- 第一排：選取移動 + 文字工具 + 畫筆/自動辨識 + 橡皮擦 + 幾何圖形 + 復原/重做/清空 -->
+            <div class="w-full flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5">
+                <!-- 左側工具群組 -->
+                <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <!-- 選取 / 移動與縮放圖片文字工具 -->
+                    <button type="button" data-tool="select" title="選取 / 移動與調整圖片及文字大小"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="mouse-pointer-2" class="w-4 h-4"></i>
+                        <span class="hidden md:inline">選取</span>
+                    </button>
+
+                    <!-- T 文字方塊工具 -->
+                    <button type="button" data-tool="text" title="新增文字方塊 (點擊畫布任意處輸入文字)"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="type" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">文字</span>
+                    </button>
+
+                    <div class="w-[1px] h-5 bg-slate-300 mx-0.5"></div>
+
+                    <!-- 畫筆工具 -->
+                    <button type="button" data-tool="pen" title="畫筆"
+                        class="tool-btn p-2 rounded-lg bg-white text-blue-600 shadow-xs transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="pencil" class="w-4 h-4"></i>
+                        <span class="hidden lg:inline">畫筆</span>
+                    </button>
+
+                    <!-- ✨ 自動辨識 (Auto-Shape) 開關按鈕 -->
+                    <button type="button" id="btn-autoshape-toggle" title="開啟後，手繪直線、圓形、矩形或三角形停頓 0.45 秒會自動校正為標準幾何圖形"
+                        class="px-2 py-1.5 rounded-lg bg-purple-600 text-white shadow-xs transition-all flex items-center gap-1 text-xs font-semibold auto-shape-active">
+                        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                        <span>自動辨識</span>
+                    </button>
+
+                    <!-- 橡皮擦 -->
+                    <button type="button" data-tool="eraser" title="橡皮擦 (僅擦除手繪筆跡，不傷圖片與文字)"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="eraser" class="w-4 h-4"></i>
+                        <span class="hidden lg:inline">橡皮擦</span>
+                    </button>
+
+                    <div class="w-[1px] h-5 bg-slate-300 mx-0.5"></div>
+
+                    <button type="button" data-tool="line" title="直線"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="minus" class="w-4 h-4 -rotate-45"></i>
+                        <span class="hidden xl:inline">直線</span>
+                    </button>
+                    <button type="button" data-tool="arrow" title="箭頭"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">箭頭</span>
+                    </button>
+                    <button type="button" data-tool="rect" title="矩形"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="square" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">矩形</span>
+                    </button>
+                    <button type="button" data-tool="circle" title="圓形 / 橢圓"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="circle" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">圓形</span>
+                    </button>
+                    <button type="button" data-tool="triangle" title="三角形"
+                        class="tool-btn p-2 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="triangle" class="w-4 h-4"></i>
+                        <span class="hidden xl:inline">三角形</span>
+                    </button>
+                </div>
+
+                <!-- 中間：空心 / 實心切換 (僅在選取封閉圖案時顯示) -->
+                <div id="shape-fill-wrapper" class="hidden items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <button type="button" id="btn-fill-stroke" title="空心描邊"
+                        class="px-2.5 py-1.5 rounded-lg bg-white text-blue-600 shadow-xs text-xs font-semibold flex items-center gap-1 transition-all">
+                        <span class="w-2.5 h-2.5 rounded-xs border-2 border-current inline-block"></span>
+                        <span>空心</span>
+                    </button>
+                    <button type="button" id="btn-fill-solid" title="實心填滿"
+                        class="px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-all">
+                        <span class="w-2.5 h-2.5 rounded-xs bg-current inline-block"></span>
+                        <span>實心</span>
+                    </button>
+                </div>
+
+                <!-- 右側：復原、重做、清空 -->
+                <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <button type="button" id="btn-undo" title="復原 (Ctrl+Z)" disabled
+                        class="p-2 rounded-lg text-slate-700 hover:bg-white disabled:opacity-40 disabled:pointer-events-none transition-all">
+                        <i data-lucide="undo-2" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" id="btn-redo" title="重做 (Ctrl+Y)" disabled
+                        class="p-2 rounded-lg text-slate-700 hover:bg-white disabled:opacity-40 disabled:pointer-events-none transition-all">
+                        <i data-lucide="redo-2" class="w-4 h-4"></i>
+                    </button>
+                    <div class="w-[1px] h-5 bg-slate-300 mx-0.5"></div>
+                    <button type="button" id="btn-clear" title="清空畫布"
+                        class="p-2 rounded-lg text-rose-600 hover:bg-rose-50 transition-all flex items-center gap-1 text-xs font-semibold">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">清空</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 第二排：7 種預設色盤 + 自訂選色器 + 筆刷/字體大小滑桿 -->
+            <div class="w-full flex flex-col sm:flex-row items-center justify-between gap-2">
+                <!-- 色盤 (同時控制畫筆顏色與選取中的文字方塊顏色) -->
+                <div class="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-2 overflow-x-auto no-scrollbar py-0.5">
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button type="button" data-color="#1e293b" class="color-btn w-7 h-7 rounded-full bg-[#1e293b] ring-2 ring-offset-2 ring-blue-500 transition-transform active:scale-90" title="黑色"></button>
+                        <button type="button" data-color="#ffffff" class="color-btn w-7 h-7 rounded-full bg-white border border-slate-300 hover:scale-110 transition-transform active:scale-90" title="白色"></button>
+                        <button type="button" data-color="#ef4444" class="color-btn w-7 h-7 rounded-full bg-[#ef4444] hover:scale-110 transition-transform active:scale-90" title="紅色"></button>
+                        <button type="button" data-color="#3b82f6" class="color-btn w-7 h-7 rounded-full bg-[#3b82f6] hover:scale-110 transition-transform active:scale-90" title="藍色"></button>
+                        <button type="button" data-color="#10b981" class="color-btn w-7 h-7 rounded-full bg-[#10b981] hover:scale-110 transition-transform active:scale-90" title="綠色"></button>
+                        <button type="button" data-color="#eab308" class="color-btn w-7 h-7 rounded-full bg-[#eab308] hover:scale-110 transition-transform active:scale-90" title="黃色"></button>
+                        <button type="button" data-color="#8b5cf6" class="color-btn w-7 h-7 rounded-full bg-[#8b5cf6] hover:scale-110 transition-transform active:scale-90" title="紫色"></button>
+                        
+                        <!-- 自訂顏色 -->
+                        <label title="自訂顏色" class="relative w-7 h-7 rounded-full overflow-hidden cursor-pointer border border-slate-300 shadow-inner flex items-center justify-center hover:scale-110 transition-transform"
+                               style="background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red);">
+                            <input type="color" id="custom-color-picker" value="#ec4899" class="opacity-0 w-full h-full cursor-pointer">
+                        </label>
+                    </div>
+                </div>
+
+                <!-- 筆刷粗細滑桿 (1px - 40px) -->
+                <div class="w-full sm:w-64 flex items-center gap-3 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/80">
+                    <i data-lucide="circle" class="w-2.5 h-2.5 text-slate-400 fill-slate-400 shrink-0"></i>
+                    <input type="range" id="brush-size-slider" min="1" max="40" value="4" class="w-full">
+                    <i data-lucide="circle" class="w-5 h-5 text-slate-400 fill-slate-400 shrink-0"></i>
+                    <span id="slider-value-badge" class="text-xs font-bold text-slate-600 w-9 text-right shrink-0 tabular-nums">4px</span>
+                </div>
+            </div>
+
+        </div>
+    </footer>
+
+    <!-- 🎬 繪圖過程縮時錄影 (Timelapse) 播放器 Modal -->
+    <div id="timelapse-modal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm hidden items-center justify-center z-50 p-3 sm:p-6">
+        <div class="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+            <div class="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/70">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                        <i data-lucide="film" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm sm:text-base font-bold text-slate-800">繪圖過程縮時錄影</h3>
+                        <p id="tl-subtitle" class="text-xs text-slate-500">共記錄 0 個繪圖步驟</p>
+                    </div>
+                </div>
+                <button type="button" id="tl-close-btn" class="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 transition-colors">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <div class="flex-1 bg-slate-200/80 p-3 sm:p-5 flex items-center justify-center overflow-hidden min-h-[240px]">
+                <div class="relative rounded-2xl overflow-hidden shadow-xl border border-slate-300/80 bg-white max-w-full max-h-full flex items-center justify-center">
+                    <canvas id="timelapse-player-canvas" class="max-w-full max-h-[54vh] w-auto h-auto block"></canvas>
+                    <div id="tl-recording-overlay" class="hidden absolute inset-0 bg-slate-900/75 backdrop-blur-xs flex-col items-center justify-center text-white p-6 text-center">
+                        <div class="w-12 h-12 rounded-full border-4 border-indigo-400 border-t-transparent animate-spin mb-3"></div>
+                        <p class="text-sm sm:text-base font-bold mb-1">正在渲染並錄製縮時影片...</p>
+                        <p id="tl-recording-percent" class="text-xs text-indigo-300 font-semibold tabular-nums">進度 0%</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="px-4 sm:px-6 py-3.5 bg-white border-t border-slate-100 flex flex-col gap-3">
+                <div class="flex items-center gap-3">
+                    <span id="tl-step-label" class="text-xs font-bold text-slate-600 tabular-nums min-w-[68px]">0 / 0</span>
+                    <input type="range" id="tl-scrubber" min="0" max="100" value="0" class="flex-1">
+                    <span id="tl-percent-label" class="text-xs font-bold text-indigo-600 tabular-nums min-w-[40px] text-right">0%</span>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" id="tl-play-pause"
+                            class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all active:scale-95">
+                            <i data-lucide="play" id="tl-play-icon" class="w-4 h-4"></i>
+                            <span id="tl-play-text">播放</span>
+                        </button>
+                        <button type="button" id="tl-replay" title="從頭重新播放"
+                            class="p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 transition-all active:scale-95">
+                            <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+                        </button>
+
+                        <div class="flex items-center bg-slate-100 p-1 rounded-xl ml-1">
+                            <button type="button" data-speed="1" class="tl-speed-btn px-2 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900">1x</button>
+                            <button type="button" data-speed="2" class="tl-speed-btn px-2 py-1 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-xs">2x</button>
+                            <button type="button" data-speed="4" class="tl-speed-btn px-2 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900">4x</button>
+                            <button type="button" data-speed="8" class="tl-speed-btn px-2 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900">8x</button>
+                        </div>
+                    </div>
+
+                    <button type="button" id="tl-export-video"
+                        class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 transition-all active:scale-95">
+                        <i data-lucide="video" class="w-4 h-4"></i>
+                        <span>匯出縮時影片 (.webm)</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 自訂確認清空對話框 -->
+    <div id="clear-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-xs hidden items-center justify-center z-50 p-4">
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-100">
+            <div class="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+                <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-bold text-slate-800 mb-1">確定要清空畫布嗎？</h3>
+            <p id="clear-modal-desc" class="text-sm text-slate-500 mb-6">清空後將清除目前畫面上的所有內容（可透過「復原」救回）。</p>
+            <div class="flex flex-wrap items-center justify-end gap-2">
+                <button type="button" id="modal-cancel" class="px-3.5 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 transition-colors">
+                    取消
+                </button>
+                <button type="button" id="modal-clear-drawing-only" class="hidden px-3.5 py-2 rounded-xl text-sm font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors">
+                    僅清筆跡 (留圖片與文字)
+                </button>
+                <button type="button" id="modal-confirm" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors">
+                    全部清空
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 開啟專案檔確認對話框 -->
+    <div id="import-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-xs hidden items-center justify-center z-50 p-4">
+        <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-100">
+            <div class="w-12 h-12 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mb-4">
+                <i data-lucide="folder-open" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-bold text-slate-800 mb-1">載入 .shasha 專案檔</h3>
+            <p class="text-sm text-slate-500 mb-6">目前畫布上已有繪圖或物件內容，載入專案檔將會還原專案內的圖層與內容，確定要載入嗎？</p>
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
+                <button type="button" id="import-cancel" class="px-3.5 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 transition-colors">
+                    取消
+                </button>
+                <button type="button" id="import-replace" class="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors">
+                    確定載入專案
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 提示訊息 Toast -->
+    <div id="toast-notification" class="fixed top-14 left-1/2 -translate-x-1/2 bg-slate-800 text-white text-xs sm:text-sm font-medium px-4 py-2 rounded-full shadow-lg opacity-0 pointer-events-none transition-all duration-300 z-50 flex items-center gap-2">
+        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+        <span id="toast-message">操作成功</span>
+    </div>
+
+    <script>
+        // 初始化 Lucide 圖示
+        lucide.createIcons();
+
+        // ==================== 應用程式狀態管理 ====================
+        const state = {
+            isDrawing: false,
+            isPanning: false,
+            isSpacePressed: false,
+            isShiftPressed: false,
+            tool: 'pen', // 'select' | 'text' | 'pen' | 'eraser' | 'pan' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle'
+            autoShapeEnabled: true,
+            shapeFilled: false,
+            color: '#1e293b',
+            brushSize: 4,
+            bgMode: 'whiteboard', // 'whiteboard' | 'gridboard' | 'blackboard'
+
+            // 獨立可調整大小的物件陣列 (按 z-index 由下到上排列)
+            // type: 'image' | 'text'
+            items: [],
+            selectedItemId: null,
+            editingTextId: null,
+            itemDragState: null, // { mode: 'move'|'resize', handle: string, itemId, startClientX, startClientY, origItem }
+
+            pendingProjectFile: null,
+            history: [],
+            redoStack: [],
+            maxHistory: 30,
+
+            // 當前筆劃點座標收集 (供 Auto-Shape 與 Timelapse 使用)
+            currentStrokePoints: [],
+            autoShapeTimer: null,
+            autoShapeBannerTimer: null,
+
+            // 縮時錄影作畫指令序列
+            timelapseEvents: [],
+
+            logicalWidth: 0,
+            logicalHeight: 0,
+            dpr: window.devicePixelRatio || 1,
+
+            scale: 1,
+            minScale: 0.25,
+            maxScale: 4.0,
+            panX: 0,
+            panY: 0,
+
+            startCanvasX: 0,
+            startCanvasY: 0,
+            lastCanvasX: 0,
+            lastCanvasY: 0,
+            panStartClientX: 0,
+            panStartClientY: 0,
+            panInitialX: 0,
+            panInitialY: 0,
+
+            isPinching: false,
+            pinchStartDist: 0,
+            pinchStartScale: 1,
+            pinchStartCenter: { x: 0, y: 0 },
+            pinchStartPan: { x: 0, y: 0 }
+        };
+
+        const bgConfig = {
+            whiteboard: { class: 'bg-whiteboard', label: '白板', exportColor: '#ffffff' },
+            gridboard: { class: 'bg-gridboard', label: '方格', exportColor: '#ffffff' },
+            blackboard: { class: 'bg-blackboard', label: '黑板', exportColor: '#1e293b' }
+        };
+
+        const shapeTools = ['line', 'arrow', 'rect', 'circle', 'triangle'];
+        const fillableShapeTools = ['rect', 'circle', 'triangle'];
+        const drawingTools = ['pen', 'eraser', 'line', 'arrow', 'rect', 'circle', 'triangle'];
+
+        // ==================== DOM 元素選取 ====================
+        const viewport = document.getElementById('viewport');
+        const canvasStage = document.getElementById('canvas-stage');
+        const objectsLayer = document.getElementById('objects-layer');
+        const selectionOverlayLayer = document.getElementById('selection-overlay-layer');
+        const canvas = document.getElementById('drawing-canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const previewCanvas = document.getElementById('preview-canvas');
+        const previewCtx = previewCanvas.getContext('2d');
+
+        const bgModeBtns = document.querySelectorAll('.bg-mode-btn');
+        const btnTimelapse = document.getElementById('btn-timelapse');
+        const timelapseCountBadge = document.getElementById('timelapse-count-badge');
+        const fileInput = document.getElementById('file-input');
+        const btnOpenFile = document.getElementById('btn-open-file');
+        const btnSaveProject = document.getElementById('btn-save-project');
+        const btnExport = document.getElementById('btn-export');
+        const objectsStatusBadge = document.getElementById('objects-status-badge');
+        const objectsStatusText = document.getElementById('objects-status-text');
+        const dropOverlay = document.getElementById('drop-overlay');
+
+        const btnZoomOut = document.getElementById('btn-zoom-out');
+        const btnZoomReset = document.getElementById('btn-zoom-reset');
+        const btnZoomIn = document.getElementById('btn-zoom-in');
+
+        const toolBtns = document.querySelectorAll('.tool-btn');
+        const btnAutoShapeToggle = document.getElementById('btn-autoshape-toggle');
+        const autoShapeBanner = document.getElementById('autoshape-banner');
+        const autoShapeBannerText = document.getElementById('autoshape-banner-text');
+        const btnRevertHanddrawn = document.getElementById('btn-revert-handdrawn');
+
+        const shapeFillWrapper = document.getElementById('shape-fill-wrapper');
+        const btnFillStroke = document.getElementById('btn-fill-stroke');
+        const btnFillSolid = document.getElementById('btn-fill-solid');
+
+        const btnUndo = document.getElementById('btn-undo');
+        const btnRedo = document.getElementById('btn-redo');
+        const btnClear = document.getElementById('btn-clear');
+
+        const colorBtns = document.querySelectorAll('.color-btn');
+        const customColorPicker = document.getElementById('custom-color-picker');
+        const brushSlider = document.getElementById('brush-size-slider');
+        const sliderValueBadge = document.getElementById('slider-value-badge');
+
+        const previewContainer = document.getElementById('brush-preview-container');
+        const previewDot = document.getElementById('brush-preview-dot');
+        const brushSizeText = document.getElementById('brush-size-text');
+
+        // 縮時錄影 Modal 元素
+        const timelapseModal = document.getElementById('timelapse-modal');
+        const tlSubtitle = document.getElementById('tl-subtitle');
+        const tlCloseBtn = document.getElementById('tl-close-btn');
+        const tlPlayerCanvas = document.getElementById('timelapse-player-canvas');
+        const tlPlayerCtx = tlPlayerCanvas.getContext('2d');
+        const tlRecordingOverlay = document.getElementById('tl-recording-overlay');
+        const tlRecordingPercent = document.getElementById('tl-recording-percent');
+        const tlStepLabel = document.getElementById('tl-step-label');
+        const tlScrubber = document.getElementById('tl-scrubber');
+        const tlPercentLabel = document.getElementById('tl-percent-label');
+        const tlPlayPauseBtn = document.getElementById('tl-play-pause');
+        const tlPlayText = document.getElementById('tl-play-text');
+        const tlReplayBtn = document.getElementById('tl-replay');
+        const tlSpeedBtns = document.querySelectorAll('.tl-speed-btn');
+        const tlExportVideoBtn = document.getElementById('tl-export-video');
+
+        const clearModal = document.getElementById('clear-modal');
+        const clearModalDesc = document.getElementById('clear-modal-desc');
+        const modalCancel = document.getElementById('modal-cancel');
+        const modalClearDrawingOnly = document.getElementById('modal-clear-drawing-only');
+        const modalConfirm = document.getElementById('modal-confirm');
+
+        const importModal = document.getElementById('import-modal');
+        const importCancel = document.getElementById('import-cancel');
+        const importReplace = document.getElementById('import-replace');
+
+        const toastEl = document.getElementById('toast-notification');
+        const toastMsg = document.getElementById('toast-message');
+
+        // ==================== 工具函式 ====================
+        function generateId(prefix = 'item') {
+            return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        }
+
+        function cloneItems(itemsArray) {
+            return itemsArray.map(item => ({ ...item }));
+        }
+
+        // ==================== 畫布初始化與尺寸管理 ====================
+        function initCanvasSize() {
+            const rect = viewport.getBoundingClientRect();
+            state.dpr = window.devicePixelRatio || 1;
+            state.logicalWidth = Math.max(rect.width, 320);
+            state.logicalHeight = Math.max(rect.height, 320);
+
+            canvasStage.style.width = `${state.logicalWidth}px`;
+            canvasStage.style.height = `${state.logicalHeight}px`;
+
+            [canvas, previewCanvas].forEach(c => {
+                c.width = state.logicalWidth * state.dpr;
+                c.height = state.logicalHeight * state.dpr;
+            });
+
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            previewCtx.lineCap = 'round';
+            previewCtx.lineJoin = 'round';
+
+            resetViewTransform(false);
+        }
+
+        function handleWindowResize() {
+            const rect = viewport.getBoundingClientRect();
+            const newW = Math.max(rect.width, state.logicalWidth);
+            const newH = Math.max(rect.height, state.logicalHeight);
+
+            if (newW > state.logicalWidth || newH > state.logicalHeight) {
+                const tempImage = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+                state.logicalWidth = newW;
+                state.logicalHeight = newH;
+                canvasStage.style.width = `${state.logicalWidth}px`;
+                canvasStage.style.height = `${state.logicalHeight}px`;
+
+                [canvas, previewCanvas].forEach(c => {
+                    c.width = state.logicalWidth * state.dpr;
+                    c.height = state.logicalHeight * state.dpr;
+                });
+
+                ctx.putImageData(tempImage, 0, 0);
+            }
+            applyStageTransform();
+        }
+
+        // ==================== 背景模式切換 (白板 / 方格 / 黑板) ====================
+        function setBackgroundMode(mode, silent = false) {
+            if (!bgConfig[mode]) return;
+
+            Object.values(bgConfig).forEach(cfg => canvasStage.classList.remove(cfg.class));
+            canvasStage.classList.add(bgConfig[mode].class);
+            state.bgMode = mode;
+
+            bgModeBtns.forEach(btn => {
+                if (btn.dataset.bg === mode) {
+                    btn.classList.add('bg-white', 'text-blue-600', 'shadow-xs');
+                    btn.classList.remove('text-slate-600');
+                } else {
+                    btn.classList.remove('bg-white', 'text-blue-600', 'shadow-xs');
+                    btn.classList.add('text-slate-600');
+                }
+            });
+
+            if (!silent) {
+                recordTimelapseEvent({ type: 'bg', bgMode: mode });
+                if (mode === 'blackboard' && state.color === '#1e293b') {
+                    const whiteBtn = document.querySelector('.color-btn[data-color="#ffffff"]');
+                    selectColor('#ffffff', whiteBtn);
+                    showToast('已切換至黑板，並自動切換為白色粉筆');
+                } else if (mode !== 'blackboard' && state.color === '#ffffff') {
+                    const blackBtn = document.querySelector('.color-btn[data-color="#1e293b"]');
+                    selectColor('#1e293b', blackBtn);
+                    showToast(`已切換至${bgConfig[mode].label}模式`);
+                } else {
+                    showToast(`已切換至${bgConfig[mode].label}模式`);
+                }
+            }
+        }
+
+        // ==================== 工具、自動辨識開關、顏色與筆刷粗細控制 ====================
+        function setTool(toolName) {
+            // 若切換到非選取工具，結束文字編輯與選取狀態
+            if (toolName !== 'select' && toolName !== 'text') {
+                commitTextEditing();
+                if (state.selectedItemId) {
+                    state.selectedItemId = null;
+                    renderSelectionOverlay();
+                }
+            }
+
+            state.tool = toolName;
+
+            toolBtns.forEach(btn => {
+                const isPanBtn = btn.id === 'btn-pan-toggle';
+                if (btn.dataset.tool === toolName) {
+                    if (isPanBtn) {
+                        btn.classList.add('bg-blue-600', 'text-white', 'shadow-xs');
+                        btn.classList.remove('text-slate-600', 'hover:bg-slate-100');
+                    } else {
+                        btn.classList.add('bg-white', 'text-blue-600', 'shadow-xs');
+                        btn.classList.remove('text-slate-600');
+                    }
+                } else {
+                    if (isPanBtn) {
+                        btn.classList.remove('bg-blue-600', 'text-white', 'shadow-xs');
+                        btn.classList.add('text-slate-600', 'hover:bg-slate-100');
+                    } else {
+                        btn.classList.remove('bg-white', 'text-blue-600', 'shadow-xs');
+                        btn.classList.add('text-slate-600');
+                    }
+                }
+            });
+
+            if (fillableShapeTools.includes(toolName)) {
+                shapeFillWrapper.classList.remove('hidden');
+                shapeFillWrapper.classList.add('flex');
+            } else {
+                shapeFillWrapper.classList.add('hidden');
+                shapeFillWrapper.classList.remove('flex');
+            }
+
+            viewport.classList.remove('cursor-grab', 'cursor-grabbing', 'cursor-text');
+            if (toolName === 'pan') {
+                viewport.classList.add('cursor-grab');
+            } else if (toolName === 'text') {
+                viewport.classList.add('cursor-text');
+            }
+
+            // 當切換到繪圖工具時，暫時讓物件層不攔截指標事件，讓畫筆能直接畫在圖片上方或旁邊！
+            updateObjectsPointerEvents();
+        }
+
+        function updateObjectsPointerEvents() {
+            const allowObjectClick = (state.tool === 'select' || state.tool === 'text');
+            const itemEls = objectsLayer.querySelectorAll('.canvas-item');
+            itemEls.forEach(el => {
+                if (allowObjectClick) {
+                    el.classList.remove('no-pointer');
+                } else {
+                    el.classList.add('no-pointer');
+                }
+            });
+        }
+
+        function toggleAutoShape() {
+            state.autoShapeEnabled = !state.autoShapeEnabled;
+            if (state.autoShapeEnabled) {
+                btnAutoShapeToggle.classList.add('bg-purple-600', 'text-white', 'shadow-xs', 'auto-shape-active');
+                btnAutoShapeToggle.classList.remove('text-slate-600', 'hover:text-slate-900');
+                showToast('✨ 形狀自動辨識已開啟：手繪圖形放開即可自動校正');
+            } else {
+                btnAutoShapeToggle.classList.remove('bg-purple-600', 'text-white', 'shadow-xs', 'auto-shape-active');
+                btnAutoShapeToggle.classList.add('text-slate-600', 'hover:text-slate-900');
+                clearTimeout(state.autoShapeTimer);
+                hideAutoShapeBanner();
+                showToast('形狀自動辨識已關閉');
+            }
+        }
+
+        function setShapeFilled(filled) {
+            state.shapeFilled = filled;
+            if (filled) {
+                btnFillSolid.classList.add('bg-white', 'text-blue-600', 'shadow-xs');
+                btnFillSolid.classList.remove('text-slate-600');
+                btnFillStroke.classList.remove('bg-white', 'text-blue-600', 'shadow-xs');
+                btnFillStroke.classList.add('text-slate-600');
+            } else {
+                btnFillStroke.classList.add('bg-white', 'text-blue-600', 'shadow-xs');
+                btnFillStroke.classList.remove('text-slate-600');
+                btnFillSolid.classList.remove('bg-white', 'text-blue-600', 'shadow-xs');
+                btnFillSolid.classList.add('text-slate-600');
+            }
+        }
+
+        function selectColor(hexColor, activeBtn) {
+            state.color = hexColor;
+
+            colorBtns.forEach(btn => {
+                btn.classList.remove('ring-2', 'ring-offset-2', 'ring-blue-500');
+            });
+
+            if (activeBtn) {
+                activeBtn.classList.add('ring-2', 'ring-offset-2', 'ring-blue-500');
+            }
+
+            // 如果目前有選取文字方塊，即時套用文字顏色！
+            const selectedItem = getSelectedItem();
+            if (selectedItem && selectedItem.type === 'text') {
+                selectedItem.color = hexColor;
+                renderObjectsLayer();
+                renderSelectionOverlay();
+                saveHistoryState();
+                recordTimelapseSnapshot();
+                return;
+            }
+
+            if (state.tool === 'eraser' || state.tool === 'pan' || state.tool === 'select') {
+                setTool('pen');
+            }
+        }
+
+        let previewHideTimer;
+        function updateBrushSize(newSize) {
+            state.brushSize = parseInt(newSize, 10);
+            sliderValueBadge.textContent = `${state.brushSize}px`;
+            brushSizeText.textContent = `${state.brushSize} px`;
+
+            const displaySize = Math.max(4, state.brushSize);
+            previewDot.style.width = `${displaySize}px`;
+            previewDot.style.height = `${displaySize}px`;
+            previewDot.style.backgroundColor = state.tool === 'eraser' ? '#94a3b8' : state.color;
+
+            previewContainer.classList.remove('opacity-0');
+            previewContainer.classList.add('opacity-100');
+
+            clearTimeout(previewHideTimer);
+            previewHideTimer = setTimeout(() => {
+                previewContainer.classList.remove('opacity-100');
+                previewContainer.classList.add('opacity-0');
+            }, 600);
+        }
+
+        // ==================== 縮放與平移變換 (25% - 400%) ====================
+        function applyStageTransform() {
+            canvasStage.style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${state.scale})`;
+            btnZoomReset.textContent = `${Math.round(state.scale * 100)}%`;
+            // 反向縮放控制點大小與工具列，確保放大縮小時控制點始終好點擊
+            renderSelectionOverlay();
+        }
+
+        function zoomAtPoint(newScale, focalClientX, focalClientY) {
+            const clampedScale = Math.min(state.maxScale, Math.max(state.minScale, newScale));
+            if (Math.abs(clampedScale - state.scale) < 0.0001) return;
+
+            const viewportRect = viewport.getBoundingClientRect();
+            const focalX = focalClientX - viewportRect.left;
+            const focalY = focalClientY - viewportRect.top;
+
+            const canvasLogicX = (focalX - state.panX) / state.scale;
+            const canvasLogicY = (focalY - state.panY) / state.scale;
+
+            state.scale = clampedScale;
+            state.panX = focalX - canvasLogicX * state.scale;
+            state.panY = focalY - canvasLogicY * state.scale;
+
+            applyStageTransform();
+        }
+
+        function stepZoom(deltaFactor) {
+            const viewportRect = viewport.getBoundingClientRect();
+            zoomAtPoint(
+                state.scale * deltaFactor,
+                viewportRect.left + viewportRect.width / 2,
+                viewportRect.top + viewportRect.height / 2
+            );
+        }
+
+        function resetViewTransform(notify = true) {
+            const viewportRect = viewport.getBoundingClientRect();
+            state.scale = 1;
+            state.panX = Math.round((viewportRect.width - state.logicalWidth) / 2);
+            state.panY = Math.round((viewportRect.height - state.logicalHeight) / 2);
+            applyStageTransform();
+            if (notify) {
+                showToast('檢視已重置為 100% 置中');
+            }
+        }
+
+        function clientToCanvasLogic(clientX, clientY) {
+            const viewportRect = viewport.getBoundingClientRect();
+            const vx = clientX - viewportRect.left;
+            const vy = clientY - viewportRect.top;
+            return {
+                x: (vx - state.panX) / state.scale,
+                y: (vy - state.panY) / state.scale
+            };
+        }
+
+        function clientToCanvasCoords(clientX, clientY) {
+            const logic = clientToCanvasLogic(clientX, clientY);
+            return {
+                x: logic.x * state.dpr,
+                y: logic.y * state.dpr
+            };
+        }
+
+        function getTouchDistance(t1, t2) {
+            return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        }
+
+        function getTouchCenter(t1, t2) {
+            return {
+                x: (t1.clientX + t2.clientX) / 2,
+                y: (t1.clientY + t2.clientY) / 2
+            };
+        }
+
+        // ==================== 🖼️ 獨立圖片物件與 📝 文字方塊管理引擎 ====================
+        function getSelectedItem() {
+            if (!state.selectedItemId) return null;
+            return state.items.find(it => it.id === state.selectedItemId) || null;
+        }
+
+        function updateObjectsStatusUI() {
+            const count = state.items.length;
+            if (count > 0) {
+                const imgCount = state.items.filter(i => i.type === 'image').length;
+                const txtCount = state.items.filter(i => i.type === 'text').length;
+                const parts = [];
+                if (imgCount > 0) parts.push(`${imgCount} 張圖片`);
+                if (txtCount > 0) parts.push(`${txtCount} 個文字`);
+                objectsStatusText.textContent = parts.join(' · ');
+                objectsStatusBadge.classList.remove('hidden');
+                objectsStatusBadge.classList.add('flex');
+            } else {
+                objectsStatusBadge.classList.add('hidden');
+                objectsStatusBadge.classList.remove('flex');
+            }
+        }
+
+        // 渲染所有圖片與文字物件至 #objects-layer
+        function renderObjectsLayer() {
+            objectsLayer.innerHTML = '';
+            const allowClick = (state.tool === 'select' || state.tool === 'text');
+
+            state.items.forEach((item, index) => {
+                const el = document.createElement('div');
+                el.className = `canvas-item ${allowClick ? '' : 'no-pointer'}`;
+                el.dataset.id = item.id;
+                el.style.left = `${item.x}px`;
+                el.style.top = `${item.y}px`;
+                el.style.width = `${item.width}px`;
+                el.style.height = `${item.height}px`;
+                el.style.zIndex = String(index + 1);
+
+                if (item.type === 'image') {
+                    const img = document.createElement('img');
+                    img.src = item.src;
+                    img.draggable = false;
+                    img.className = 'w-full h-full object-fill select-none pointer-events-none block';
+                    if (item.flipX) {
+                        img.style.transform = 'scaleX(-1)';
+                    }
+                    el.appendChild(img);
+                } else if (item.type === 'text') {
+                    if (state.editingTextId === item.id) {
+                        const textarea = document.createElement('textarea');
+                        textarea.className = 'canvas-text-editor';
+                        textarea.value = item.text;
+                        textarea.placeholder = '在此輸入文字...';
+                        textarea.style.color = item.color;
+                        textarea.style.fontSize = `${item.fontSize}px`;
+                        textarea.style.fontWeight = item.bold ? '700' : '500';
+
+                        textarea.addEventListener('input', (e) => {
+                            item.text = e.target.value;
+                            // 自動隨多行文字增高文字方塊
+                            textarea.style.height = 'auto';
+                            const neededH = Math.max(44, textarea.scrollHeight + 4);
+                            item.height = neededH;
+                            el.style.height = `${neededH}px`;
+                            textarea.style.height = '100%';
+                            renderSelectionOverlay();
+                        });
+
+                        textarea.addEventListener('keydown', (e) => {
+                            if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
+                                e.preventDefault();
+                                commitTextEditing();
+                            }
+                            e.stopPropagation();
+                        });
+
+                        textarea.addEventListener('mousedown', (e) => e.stopPropagation());
+                        textarea.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+
+                        el.appendChild(textarea);
+                        setTimeout(() => {
+                            textarea.focus();
+                            textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+                        }, 10);
+                    } else {
+                        const div = document.createElement('div');
+                        div.className = 'canvas-text-display';
+                        div.textContent = item.text || '雙擊編輯文字';
+                        div.style.color = item.color;
+                        div.style.fontSize = `${item.fontSize}px`;
+                        div.style.fontWeight = item.bold ? '700' : '500';
+                        if (!item.text) {
+                            div.style.opacity = '0.5';
+                        }
+                        el.appendChild(div);
+                    }
+                }
+
+                // 點選與拖曳移動事件 (滑鼠)
+                el.addEventListener('mousedown', (e) => {
+                    if (state.editingTextId === item.id) return;
+                    if (state.tool !== 'select' && state.tool !== 'text') return;
+                    e.stopPropagation();
+                    selectItem(item.id);
+                    if (!item.locked) {
+                        startItemMove(item.id, e.clientX, e.clientY);
+                    }
+                });
+
+                // 雙擊文字方塊進入編輯模式
+                el.addEventListener('dblclick', (e) => {
+                    if (item.type === 'text' && !item.locked) {
+                        e.stopPropagation();
+                        enterTextEditing(item.id);
+                    }
+                });
+
+                // 觸控點選與拖曳移動事件 (手機/平板)
+                el.addEventListener('touchstart', (e) => {
+                    if (state.editingTextId === item.id) return;
+                    if (e.touches.length !== 1) return;
+                    if (state.tool !== 'select' && state.tool !== 'text') return;
+                    e.stopPropagation();
+                    if (e.cancelable) e.preventDefault();
+                    selectItem(item.id);
+                    if (!item.locked) {
+                        startItemMove(item.id, e.touches[0].clientX, e.touches[0].clientY);
+                    }
+                }, { passive: false });
+
+                objectsLayer.appendChild(el);
+            });
+
+            updateObjectsStatusUI();
+            renderSelectionOverlay();
+        }
+
+        // 渲染選取框、八向縮放控制點 (Handles) 與上方浮動微型工具列
+        function renderSelectionOverlay() {
+            selectionOverlayLayer.innerHTML = '';
+            const item = getSelectedItem();
+            if (!item) return;
+
+            const box = document.createElement('div');
+            box.className = `selection-box ${item.locked ? 'locked' : ''}`;
+            box.style.left = `${item.x}px`;
+            box.style.top = `${item.y}px`;
+            box.style.width = `${item.width}px`;
+            box.style.height = `${item.height}px`;
+
+            // 反向縮放控制元件，讓畫布放大縮小時按鈕依然保持清晰易點
+            const invScale = Math.min(1.5, Math.max(0.65, 1 / state.scale));
+
+            // 若未鎖定且非正在打字中，顯示八向縮放控制點
+            if (!item.locked && state.editingTextId !== item.id) {
+                const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+                handles.forEach(h => {
+                    const handleEl = document.createElement('div');
+                    handleEl.className = `resize-handle handle-${h}`;
+                    handleEl.style.transform = `scale(${invScale})`;
+                    handleEl.title = (h.length === 2) ? '拖曳等比例縮放 (按住 Shift 可自由變形)' : '拖曳調整寬度/高度';
+
+                    handleEl.addEventListener('mousedown', (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        startItemResize(item.id, h, e.clientX, e.clientY);
+                    });
+
+                    handleEl.addEventListener('touchstart', (e) => {
+                        if (e.touches.length !== 1) return;
+                        e.stopPropagation();
+                        if (e.cancelable) e.preventDefault();
+                        startItemResize(item.id, h, e.touches[0].clientX, e.touches[0].clientY);
+                    }, { passive: false });
+
+                    box.appendChild(handleEl);
+                });
+            }
+
+            // 上方浮動微型工具列
+            const toolbar = document.createElement('div');
+            toolbar.className = 'item-floating-toolbar flex items-center gap-1 bg-slate-900/95 backdrop-blur-md text-white px-2 py-1.5 rounded-2xl shadow-xl border border-white/15 text-xs';
+            toolbar.style.transform = `translateX(-50%) scale(${invScale})`;
+            toolbar.style.transformOrigin = 'bottom center';
+
+            toolbar.addEventListener('mousedown', (e) => e.stopPropagation());
+            toolbar.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+
+            if (item.type === 'text') {
+                // 編輯文字 / 完成按鈕
+                const isEditing = state.editingTextId === item.id;
+                const editBtn = createMiniToolBtn(
+                    isEditing ? 'check' : 'edit-3',
+                    isEditing ? '完成' : '編輯',
+                    isEditing ? 'bg-emerald-600 text-white' : 'hover:bg-white/15 text-amber-300',
+                    () => {
+                        if (isEditing) commitTextEditing();
+                        else enterTextEditing(item.id);
+                    }
+                );
+                toolbar.appendChild(editBtn);
+
+                // 縮小字體
+                toolbar.appendChild(createMiniToolBtn('minus', '縮小字體', 'hover:bg-white/15', () => {
+                    changeSelectedTextFontSize(-4);
+                }));
+
+                // 當前字體大小標籤
+                const sizeTag = document.createElement('span');
+                sizeTag.className = 'px-1 font-bold tabular-nums text-[11px] text-slate-200';
+                sizeTag.textContent = `${item.fontSize}px`;
+                toolbar.appendChild(sizeTag);
+
+                // 放大字體
+                toolbar.appendChild(createMiniToolBtn('plus', '放大字體', 'hover:bg-white/15', () => {
+                    changeSelectedTextFontSize(4);
+                }));
+
+                // 粗體切換
+                toolbar.appendChild(createMiniToolBtn(
+                    'bold',
+                    '粗體',
+                    item.bold ? 'bg-blue-600 text-white' : 'hover:bg-white/15',
+                    () => {
+                        item.bold = !item.bold;
+                        renderObjectsLayer();
+                        saveHistoryState();
+                        recordTimelapseSnapshot();
+                    }
+                ));
+            } else if (item.type === 'image') {
+                // 水平翻轉
+                toolbar.appendChild(createMiniToolBtn(
+                    'flip-horizontal-2',
+                    '翻轉',
+                    item.flipX ? 'bg-blue-600 text-white' : 'hover:bg-white/15',
+                    () => {
+                        item.flipX = !item.flipX;
+                        renderObjectsLayer();
+                        saveHistoryState();
+                        recordTimelapseSnapshot();
+                    }
+                ));
+            }
+
+            // 分隔線
+            const sep1 = document.createElement('div');
+            sep1.className = 'w-[1px] h-4 bg-white/20 mx-0.5';
+            toolbar.appendChild(sep1);
+
+            // 上移一層
+            toolbar.appendChild(createMiniToolBtn('arrow-up', '上移一層', 'hover:bg-white/15', () => moveItemLayer(item.id, 1)));
+            // 下移一層
+            toolbar.appendChild(createMiniToolBtn('arrow-down', '下移一層', 'hover:bg-white/15', () => moveItemLayer(item.id, -1)));
+
+            // 鎖定 / 解鎖位置
+            toolbar.appendChild(createMiniToolBtn(
+                item.locked ? 'lock' : 'unlock',
+                item.locked ? '解鎖' : '鎖定',
+                item.locked ? 'bg-amber-500 text-white' : 'hover:bg-white/15',
+                () => {
+                    if (state.editingTextId === item.id) commitTextEditing();
+                    item.locked = !item.locked;
+                    renderSelectionOverlay();
+                    saveHistoryState();
+                    showToast(item.locked ? '已鎖定物件位置' : '已解除物件鎖定');
+                }
+            ));
+
+            // 刪除按鈕
+            toolbar.appendChild(createMiniToolBtn('trash-2', '刪除', 'hover:bg-rose-600 text-rose-300 hover:text-white', () => {
+                deleteItemById(item.id);
+            }));
+
+            box.appendChild(toolbar);
+            selectionOverlayLayer.appendChild(box);
+            lucide.createIcons({ root: selectionOverlayLayer });
+        }
+
+        function createMiniToolBtn(iconName, title, extraClass, onClick) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.title = title;
+            btn.className = `p-1.5 rounded-xl transition-colors flex items-center gap-1 font-semibold ${extraClass}`;
+            btn.innerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5"></i>`;
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                onClick();
+            });
+            return btn;
+        }
+
+        function selectItem(id) {
+            if (state.editingTextId && state.editingTextId !== id) {
+                commitTextEditing();
+            }
+            state.selectedItemId = id;
+            renderSelectionOverlay();
+        }
+
+        function createTextBoxAt(logicX, logicY) {
+            commitTextEditing();
+            const defaultFontSize = Math.max(18, Math.min(48, state.brushSize * 3 + 12));
+            const boxWidth = Math.min(260, state.logicalWidth * 0.6);
+            const boxHeight = Math.round(defaultFontSize * 1.8 + 16);
+
+            const clampedX = Math.max(12, Math.min(state.logicalWidth - boxWidth - 12, logicX - 10));
+            const clampedY = Math.max(12, Math.min(state.logicalHeight - boxHeight - 12, logicY - 16));
+
+            const newTextItem = {
+                id: generateId('txt'),
+                type: 'text',
+                x: clampedX,
+                y: clampedY,
+                width: boxWidth,
+                height: boxHeight,
+                text: '',
+                color: state.color,
+                fontSize: defaultFontSize,
+                bold: false,
+                locked: false
+            };
+
+            state.items.push(newTextItem);
+            state.selectedItemId = newTextItem.id;
+            state.editingTextId = newTextItem.id;
+            setTool('select');
+            renderObjectsLayer();
+        }
+
+        function enterTextEditing(itemId) {
+            const item = state.items.find(it => it.id === itemId);
+            if (!item || item.type !== 'text' || item.locked) return;
+            state.selectedItemId = itemId;
+            state.editingTextId = itemId;
+            renderObjectsLayer();
+        }
+
+        function commitTextEditing() {
+            if (!state.editingTextId) return;
+            const editingId = state.editingTextId;
+            state.editingTextId = null;
+
+            const idx = state.items.findIndex(it => it.id === editingId);
+            if (idx !== -1) {
+                const item = state.items[idx];
+                if (!item.text || item.text.trim() === '') {
+                    // 若未輸入任何文字直接離開，自動移除空白文字框
+                    state.items.splice(idx, 1);
+                    if (state.selectedItemId === editingId) state.selectedItemId = null;
+                    renderObjectsLayer();
+                    return;
+                }
+            }
+
+            renderObjectsLayer();
+            saveHistoryState();
+            recordTimelapseSnapshot();
+        }
+
+        function changeSelectedTextFontSize(delta) {
+            const item = getSelectedItem();
+            if (!item || item.type !== 'text') return;
+            const oldFontSize = item.fontSize;
+            const newFontSize = Math.max(14, Math.min(72, oldFontSize + delta));
+            if (newFontSize === oldFontSize) return;
+
+            const ratio = newFontSize / oldFontSize;
+            item.fontSize = newFontSize;
+            item.height = Math.max(40, Math.round(item.height * ratio));
+            renderObjectsLayer();
+            saveHistoryState();
+            recordTimelapseSnapshot();
+        }
+
+        function moveItemLayer(itemId, direction) {
+            const idx = state.items.findIndex(it => it.id === itemId);
+            if (idx === -1) return;
+            const newIdx = idx + direction;
+            if (newIdx < 0 || newIdx >= state.items.length) {
+                showToast(direction > 0 ? '已經在最上層了' : '已經在最底層了');
+                return;
+            }
+            const [moved] = state.items.splice(idx, 1);
+            state.items.splice(newIdx, 0, moved);
+            renderObjectsLayer();
+            saveHistoryState();
+            recordTimelapseSnapshot();
+            showToast(direction > 0 ? '已上移一層' : '已下移一層');
+        }
+
+        function deleteItemById(itemId) {
+            const idx = state.items.findIndex(it => it.id === itemId);
+            if (idx === -1) return;
+            if (state.editingTextId === itemId) state.editingTextId = null;
+            if (state.selectedItemId === itemId) state.selectedItemId = null;
+            state.items.splice(idx, 1);
+            renderObjectsLayer();
+            saveHistoryState();
+            recordTimelapseSnapshot();
+            showToast('已刪除物件（可按復原找回）');
+        }
+
+        // 物件拖曳移動與八向縮放計算
+        function startItemMove(itemId, clientX, clientY) {
+            const item = state.items.find(it => it.id === itemId);
+            if (!item || item.locked) return;
+            state.itemDragState = {
+                mode: 'move',
+                itemId,
+                startClientX: clientX,
+                startClientY: clientY,
+                origItem: { ...item },
+                hasMoved: false
+            };
+        }
+
+        function startItemResize(itemId, handle, clientX, clientY) {
+            const item = state.items.find(it => it.id === itemId);
+            if (!item || item.locked) return;
+            state.itemDragState = {
+                mode: 'resize',
+                handle,
+                itemId,
+                startClientX: clientX,
+                startClientY: clientY,
+                origItem: { ...item },
+                hasMoved: false
+            };
+        }
+
+        function updateItemDrag(clientX, clientY) {
+            const drag = state.itemDragState;
+            if (!drag) return;
+            const item = state.items.find(it => it.id === drag.itemId);
+            if (!item) return;
+
+            const dx = (clientX - drag.startClientX) / state.scale;
+            const dy = (clientY - drag.startClientY) / state.scale;
+            if (Math.hypot(dx, dy) > 1) drag.hasMoved = true;
+
+            const orig = drag.origItem;
+
+            if (drag.mode === 'move') {
+                item.x = orig.x + dx;
+                item.y = orig.y + dy;
+            } else if (drag.mode === 'resize') {
+                const h = drag.handle;
+                const minSize = 36;
+                let newX = orig.x;
+                let newY = orig.y;
+                let newW = orig.width;
+                let newH = orig.height;
+
+                const isCorner = (h.length === 2);
+                const keepAspect = (item.type === 'image' && isCorner && !state.isShiftPressed);
+
+                if (keepAspect) {
+                    const aspect = orig.width / Math.max(orig.height, 1);
+                    let targetW = orig.width;
+                    if (h.includes('e')) targetW = orig.width + dx;
+                    if (h.includes('w')) targetW = orig.width - dx;
+                    targetW = Math.max(minSize, targetW);
+                    const targetH = Math.max(minSize, targetW / aspect);
+
+                    newW = targetW;
+                    newH = targetH;
+                    if (h.includes('w')) newX = orig.x + (orig.width - newW);
+                    if (h.includes('n')) newY = orig.y + (orig.height - newH);
+                } else {
+                    if (h.includes('e')) newW = Math.max(minSize, orig.width + dx);
+                    if (h.includes('s')) newH = Math.max(minSize, orig.height + dy);
+                    if (h.includes('w')) {
+                        const proposedW = orig.width - dx;
+                        if (proposedW >= minSize) {
+                            newW = proposedW;
+                            newX = orig.x + dx;
+                        }
+                    }
+                    if (h.includes('n')) {
+                        const proposedH = orig.height - dy;
+                        if (proposedH >= minSize) {
+                            newH = proposedH;
+                            newY = orig.y + dy;
+                        }
+                    }
+
+                    // 若是文字方塊拖曳角落，同步等比例縮放字體大小
+                    if (item.type === 'text' && isCorner && orig.fontSize) {
+                        const scaleRatio = newW / Math.max(orig.width, 1);
+                        item.fontSize = Math.max(14, Math.min(72, Math.round(orig.fontSize * scaleRatio)));
+                    }
+                }
+
+                item.x = newX;
+                item.y = newY;
+                item.width = newW;
+                item.height = newH;
+            }
+
+            // 即時更新該物件 DOM 與選取框
+            const el = objectsLayer.querySelector(`.canvas-item[data-id="${item.id}"]`);
+            if (el) {
+                el.style.left = `${item.x}px`;
+                el.style.top = `${item.y}px`;
+                el.style.width = `${item.width}px`;
+                el.style.height = `${item.height}px`;
+                if (item.type === 'text') {
+                    const disp = el.querySelector('.canvas-text-display');
+                    if (disp) disp.style.fontSize = `${item.fontSize}px`;
+                }
+            }
+            renderSelectionOverlay();
+        }
+
+        function endItemDrag() {
+            const drag = state.itemDragState;
+            if (!drag) return;
+            state.itemDragState = null;
+            if (drag.hasMoved) {
+                saveHistoryState();
+                recordTimelapseSnapshot();
+            }
+        }
+
+        // ==================== 基本圖案渲染 ====================
+        function renderShape(targetCtx, shapeType, x1, y1, x2, y2, customStyle = null) {
+            const color = customStyle ? customStyle.color : state.color;
+            const brushSize = customStyle ? customStyle.brushSize : state.brushSize;
+            const filled = customStyle ? customStyle.filled : state.shapeFilled;
+            const lineWidth = brushSize * state.dpr;
+
+            targetCtx.save();
+            targetCtx.globalCompositeOperation = 'source-over';
+            targetCtx.strokeStyle = color;
+            targetCtx.fillStyle = color;
+            targetCtx.lineWidth = lineWidth;
+            targetCtx.lineCap = 'round';
+            targetCtx.lineJoin = 'round';
+
+            targetCtx.beginPath();
+
+            if (shapeType === 'line') {
+                targetCtx.moveTo(x1, y1);
+                targetCtx.lineTo(x2, y2);
+                targetCtx.stroke();
+            } else if (shapeType === 'arrow') {
+                targetCtx.moveTo(x1, y1);
+                targetCtx.lineTo(x2, y2);
+                targetCtx.stroke();
+
+                const angle = Math.atan2(y2 - y1, x2 - x1);
+                const headLength = Math.max(16 * state.dpr, lineWidth * 3.2);
+                const wingAngle = Math.PI / 6;
+
+                targetCtx.beginPath();
+                targetCtx.moveTo(x2, y2);
+                targetCtx.lineTo(
+                    x2 - headLength * Math.cos(angle - wingAngle),
+                    y2 - headLength * Math.sin(angle - wingAngle)
+                );
+                targetCtx.moveTo(x2, y2);
+                targetCtx.lineTo(
+                    x2 - headLength * Math.cos(angle + wingAngle),
+                    y2 - headLength * Math.sin(angle + wingAngle)
+                );
+                targetCtx.stroke();
+            } else if (shapeType === 'rect') {
+                const left = Math.min(x1, x2);
+                const top = Math.min(y1, y2);
+                const width = Math.abs(x2 - x1);
+                const height = Math.abs(y2 - y1);
+
+                targetCtx.rect(left, top, width, height);
+                filled ? targetCtx.fill() : targetCtx.stroke();
+            } else if (shapeType === 'circle') {
+                const centerX = (x1 + x2) / 2;
+                const centerY = (y1 + y2) / 2;
+                const radiusX = Math.abs(x2 - x1) / 2;
+                const radiusY = Math.abs(y2 - y1) / 2;
+
+                targetCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, Math.PI * 2);
+                filled ? targetCtx.fill() : targetCtx.stroke();
+            } else if (shapeType === 'triangle') {
+                targetCtx.moveTo((x1 + x2) / 2, y1);
+                targetCtx.lineTo(x2, y2);
+                targetCtx.lineTo(x1, y2);
+                targetCtx.closePath();
+                filled ? targetCtx.fill() : targetCtx.stroke();
+            }
+
+            targetCtx.restore();
+        }
+
+        // ==================== ✨ 形狀自動辨識演算法 (Auto-Shape) ====================
+        function showAutoShapeBanner(shapeLabel) {
+            autoShapeBannerText.textContent = `已自動辨識為：${shapeLabel}`;
+            autoShapeBanner.classList.remove('hidden');
+            autoShapeBanner.classList.add('flex');
+
+            clearTimeout(state.autoShapeBannerTimer);
+            state.autoShapeBannerTimer = setTimeout(() => {
+                hideAutoShapeBanner();
+            }, 4200);
+        }
+
+        function hideAutoShapeBanner() {
+            autoShapeBanner.classList.add('hidden');
+            autoShapeBanner.classList.remove('flex');
+        }
+
+        function perpendicularDistance(pt, lineStart, lineEnd) {
+            const dx = lineEnd.x - lineStart.x;
+            const dy = lineEnd.y - lineStart.y;
+            const lenSq = dx * dx + dy * dy;
+            if (lenSq === 0) return Math.hypot(pt.x - lineStart.x, pt.y - lineStart.y);
+            const t = Math.max(0, Math.min(1, ((pt.x - lineStart.x) * dx + (pt.y - lineStart.y) * dy) / lenSq));
+            const projX = lineStart.x + t * dx;
+            const projY = lineStart.y + t * dy;
+            return Math.hypot(pt.x - projX, pt.y - projY);
+        }
+
+        function simplifyRDP(points, epsilon) {
+            if (points.length < 3) return points.slice();
+            let maxDist = 0;
+            let index = 0;
+            const end = points.length - 1;
+            for (let i = 1; i < end; i++) {
+                const d = perpendicularDistance(points[i], points[0], points[end]);
+                if (d > maxDist) {
+                    index = i;
+                    maxDist = d;
+                }
+            }
+            if (maxDist > epsilon) {
+                const left = simplifyRDP(points.slice(0, index + 1), epsilon);
+                const right = simplifyRDP(points.slice(index), epsilon);
+                return left.slice(0, -1).concat(right);
+            }
+            return [points[0], points[end]];
+        }
+
+        function recognizeStrokeShape(points) {
+            if (!points || points.length < 8) return null;
+
+            let pathLength = 0;
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (let i = 0; i < points.length; i++) {
+                const p = points[i];
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.y > maxY) maxY = p.y;
+                if (i > 0) {
+                    pathLength += Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y);
+                }
+            }
+
+            const width = maxX - minX;
+            const height = maxY - minY;
+            const diagonal = Math.hypot(width, height);
+            const minDim = 24 * state.dpr;
+
+            if (pathLength < minDim || diagonal < minDim) return null;
+
+            const startPt = points[0];
+            const endPt = points[points.length - 1];
+            const endToEndDist = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
+
+            // 1. 直線檢測
+            const straightness = endToEndDist / pathLength;
+            if (straightness > 0.92 && endToEndDist > 35 * state.dpr) {
+                return { type: 'line', label: '直線', x1: startPt.x, y1: startPt.y, x2: endPt.x, y2: endPt.y };
+            }
+
+            // 2. 閉合圖形檢測
+            const closureThreshold = Math.max(diagonal * 0.28, 36 * state.dpr);
+            if (endToEndDist > closureThreshold) return null;
+
+            let signedArea = 0;
+            for (let i = 0; i < points.length; i++) {
+                const p1 = points[i];
+                const p2 = points[(i + 1) % points.length];
+                signedArea += (p1.x * p2.y - p2.x * p1.y);
+            }
+            const polyArea = Math.abs(signedArea) / 2;
+            const bboxArea = Math.max(width * height, 1);
+            const areaRatio = polyArea / bboxArea;
+
+            const cx = (minX + maxX) / 2;
+            const cy = (minY + maxY) / 2;
+            const rx = Math.max(width / 2, 1);
+            const ry = Math.max(height / 2, 1);
+
+            let normRadiusSum = 0;
+            const normRadii = points.map(p => {
+                const nr = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
+                normRadiusSum += nr;
+                return nr;
+            });
+            const meanNormRadius = normRadiusSum / normRadii.length;
+            const radiusVariance = normRadii.reduce((acc, r) => acc + Math.pow(r - meanNormRadius, 2), 0) / normRadii.length;
+            const radiusStdDev = Math.sqrt(radiusVariance);
+
+            const closedPts = points.concat([points[0]]);
+            const simplified = simplifyRDP(closedPts, diagonal * 0.085);
+            const cornerCount = Math.max(0, simplified.length - 1);
+
+            // 三角形
+            if (cornerCount === 3 && areaRatio > 0.30 && areaRatio < 0.72) {
+                const topPts = simplified.slice(0, 3).filter(p => p.y < minY + height * 0.35);
+                const bottomPts = simplified.slice(0, 3).filter(p => p.y > maxY - height * 0.35);
+                if (bottomPts.length === 1 && topPts.length >= 2) {
+                    return { type: 'triangle', label: '三角形', x1: minX, y1: maxY, x2: maxX, y2: minY };
+                }
+                return { type: 'triangle', label: '三角形', x1: minX, y1: minY, x2: maxX, y2: maxY };
+            }
+
+            // 矩形 / 正方形
+            if ((cornerCount === 4 && areaRatio > 0.68) || (areaRatio > 0.83 && radiusStdDev > 0.095)) {
+                const aspect = width / Math.max(height, 1);
+                let fx1 = minX, fy1 = minY, fx2 = maxX, fy2 = maxY;
+                let label = '矩形';
+                if (aspect > 0.82 && aspect < 1.22) {
+                    const side = (width + height) / 2;
+                    fx1 = cx - side / 2;
+                    fx2 = cx + side / 2;
+                    fy1 = cy - side / 2;
+                    fy2 = cy + side / 2;
+                    label = '正方形';
+                }
+                return { type: 'rect', label, x1: fx1, y1: fy1, x2: fx2, y2: fy2 };
+            }
+
+            // 圓形 / 橢圓
+            if (radiusStdDev < 0.125 && areaRatio > 0.58 && areaRatio < 0.90) {
+                const aspect = width / Math.max(height, 1);
+                let fx1 = minX, fy1 = minY, fx2 = maxX, fy2 = maxY;
+                let label = '橢圓形';
+                if (aspect > 0.80 && aspect < 1.25) {
+                    const diameter = (width + height) / 2;
+                    fx1 = cx - diameter / 2;
+                    fx2 = cx + diameter / 2;
+                    fy1 = cy - diameter / 2;
+                    fy2 = cy + diameter / 2;
+                    label = '圓形';
+                }
+                return { type: 'circle', label, x1: fx1, y1: fy1, x2: fx2, y2: fy2 };
+            }
+
+            return null;
+        }
+
+        function scheduleAutoShapeCheck(strokePoints, strokeColor, strokeSize, preStrokeSnapshot) {
+            clearTimeout(state.autoShapeTimer);
+            if (!state.autoShapeEnabled || state.tool !== 'pen') return;
+
+            state.autoShapeTimer = setTimeout(() => {
+                const recognized = recognizeStrokeShape(strokePoints);
+                if (!recognized) return;
+
+                ctx.putImageData(preStrokeSnapshot, 0, 0);
+                renderShape(ctx, recognized.type, recognized.x1, recognized.y1, recognized.x2, recognized.y2, {
+                    color: strokeColor,
+                    brushSize: strokeSize,
+                    filled: false
+                });
+
+                saveHistoryState();
+
+                if (state.timelapseEvents.length > 0) {
+                    const lastIdx = state.timelapseEvents.length - 1;
+                    state.timelapseEvents[lastIdx] = {
+                        type: 'shape',
+                        shapeType: recognized.type,
+                        x1: recognized.x1,
+                        y1: recognized.y1,
+                        x2: recognized.x2,
+                        y2: recognized.y2,
+                        color: strokeColor,
+                        brushSize: strokeSize,
+                        filled: false,
+                        timestamp: Date.now()
+                    };
+                }
+
+                showAutoShapeBanner(recognized.label);
+            }, 450);
+        }
+
+        function revertLastAutoShape() {
+            hideAutoShapeBanner();
+            if (state.history.length > 1) {
+                undo();
+                showToast('已還原為原本的手繪筆跡');
+            }
+        }
+
+        // ==================== 繪圖與平移互動處理 ====================
+        function configureBrushContext(targetCtx, customStyle = null) {
+            const tool = customStyle ? customStyle.tool : state.tool;
+            const color = customStyle ? customStyle.color : state.color;
+            const brushSize = customStyle ? customStyle.brushSize : state.brushSize;
+
+            targetCtx.lineWidth = brushSize * state.dpr;
+            targetCtx.lineCap = 'round';
+            targetCtx.lineJoin = 'round';
+
+            if (tool === 'eraser') {
+                targetCtx.globalCompositeOperation = 'destination-out';
+                targetCtx.strokeStyle = 'rgba(0,0,0,1)';
+                targetCtx.fillStyle = 'rgba(0,0,0,1)';
+            } else {
+                targetCtx.globalCompositeOperation = 'source-over';
+                targetCtx.strokeStyle = color;
+                targetCtx.fillStyle = color;
+            }
+        }
+
+        let preStrokeImageSnapshot = null;
+
+        function handlePointerDown(clientX, clientY, isMiddleButton = false) {
+            clearTimeout(state.autoShapeTimer);
+            hideAutoShapeBanner();
+
+            // 平移模式
+            if (state.tool === 'pan' || state.isSpacePressed || isMiddleButton) {
+                state.isPanning = true;
+                state.panStartClientX = clientX;
+                state.panStartClientY = clientY;
+                state.panInitialX = state.panX;
+                state.panInitialY = state.panY;
+                viewport.classList.add('cursor-grabbing');
+                return;
+            }
+
+            // 選取工具點擊空白處 -> 取消選取並確認文字編輯
+            if (state.tool === 'select') {
+                commitTextEditing();
+                if (state.selectedItemId) {
+                    state.selectedItemId = null;
+                    renderSelectionOverlay();
+                }
+                return;
+            }
+
+            // 文字工具點擊畫布 -> 在點擊座標建立新文字方塊
+            if (state.tool === 'text') {
+                if (state.editingTextId) {
+                    commitTextEditing();
+                    return;
+                }
+                if (state.selectedItemId) {
+                    state.selectedItemId = null;
+                    renderSelectionOverlay();
+                    return;
+                }
+                const logicPos = clientToCanvasLogic(clientX, clientY);
+                createTextBoxAt(logicPos.x, logicPos.y);
+                return;
+            }
+
+            // 繪圖與幾何圖形模式
+            state.isDrawing = true;
+            const pos = clientToCanvasCoords(clientX, clientY);
+            state.startCanvasX = pos.x;
+            state.startCanvasY = pos.y;
+            state.lastCanvasX = pos.x;
+            state.lastCanvasY = pos.y;
+            state.currentStrokePoints = [{ x: pos.x, y: pos.y }];
+
+            if (state.tool === 'pen' && state.autoShapeEnabled) {
+                preStrokeImageSnapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            } else {
+                preStrokeImageSnapshot = null;
+            }
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                configureBrushContext(ctx);
+                ctx.beginPath();
+                ctx.arc(pos.x, pos.y, (state.brushSize * state.dpr) / 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(pos.x, pos.y);
+            } else if (shapeTools.includes(state.tool)) {
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            }
+        }
+
+        function handlePointerMove(clientX, clientY) {
+            if (state.itemDragState) {
+                updateItemDrag(clientX, clientY);
+                return;
+            }
+
+            if (state.isPanning) {
+                state.panX = state.panInitialX + (clientX - state.panStartClientX);
+                state.panY = state.panInitialY + (clientY - state.panStartClientY);
+                applyStageTransform();
+                return;
+            }
+
+            if (!state.isDrawing) return;
+
+            const pos = clientToCanvasCoords(clientX, clientY);
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                configureBrushContext(ctx);
+                const midX = (state.lastCanvasX + pos.x) / 2;
+                const midY = (state.lastCanvasY + pos.y) / 2;
+                ctx.quadraticCurveTo(state.lastCanvasX, state.lastCanvasY, midX, midY);
+                ctx.stroke();
+                state.lastCanvasX = pos.x;
+                state.lastCanvasY = pos.y;
+                state.currentStrokePoints.push({ x: pos.x, y: pos.y });
+            } else if (shapeTools.includes(state.tool)) {
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                renderShape(previewCtx, state.tool, state.startCanvasX, state.startCanvasY, pos.x, pos.y);
+                state.lastCanvasX = pos.x;
+                state.lastCanvasY = pos.y;
+            }
+        }
+
+        function handlePointerUp() {
+            if (state.itemDragState) {
+                endItemDrag();
+                return;
+            }
+
+            if (state.isPanning) {
+                state.isPanning = false;
+                viewport.classList.remove('cursor-grabbing');
+                return;
+            }
+
+            if (!state.isDrawing) return;
+            state.isDrawing = false;
+
+            if (state.tool === 'pen' || state.tool === 'eraser') {
+                ctx.closePath();
+                const pointsCopy = state.currentStrokePoints.slice();
+                const strokeColor = state.color;
+                const strokeSize = state.brushSize;
+                const strokeTool = state.tool;
+                const savedPreSnapshot = preStrokeImageSnapshot;
+
+                saveHistoryState();
+                recordTimelapseEvent({
+                    type: 'stroke',
+                    tool: strokeTool,
+                    color: strokeColor,
+                    brushSize: strokeSize,
+                    points: pointsCopy
+                });
+
+                if (strokeTool === 'pen' && state.autoShapeEnabled && savedPreSnapshot) {
+                    scheduleAutoShapeCheck(pointsCopy, strokeColor, strokeSize, savedPreSnapshot);
+                }
+            } else if (shapeTools.includes(state.tool)) {
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                const dist = Math.hypot(state.lastCanvasX - state.startCanvasX, state.lastCanvasY - state.startCanvasY);
+                if (dist > 1) {
+                    renderShape(ctx, state.tool, state.startCanvasX, state.startCanvasY, state.lastCanvasX, state.lastCanvasY);
+                    saveHistoryState();
+                    recordTimelapseEvent({
+                        type: 'shape',
+                        shapeType: state.tool,
+                        x1: state.startCanvasX,
+                        y1: state.startCanvasY,
+                        x2: state.lastCanvasX,
+                        y2: state.lastCanvasY,
+                        color: state.color,
+                        brushSize: state.brushSize,
+                        filled: state.shapeFilled
+                    });
+                }
+            }
+        }
+
+        // ==================== 復原 (Undo) 與 重做 (Redo) ====================
+        function saveHistoryState() {
+            try {
+                const snapshot = {
+                    drawing: ctx.getImageData(0, 0, canvas.width, canvas.height),
+                    items: cloneItems(state.items)
+                };
+                state.history.push(snapshot);
+                if (state.history.length > state.maxHistory) {
+                    state.history.shift();
+                }
+                state.redoStack = [];
+                updateHistoryButtons();
+            } catch (err) {
+                console.error('儲存歷史紀錄失敗:', err);
+            }
+        }
+
+        function applyHistorySnapshot(snapshot) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (snapshot.drawing) {
+                ctx.putImageData(snapshot.drawing, 0, 0);
+            }
+            state.items = cloneItems(snapshot.items || []);
+            if (state.selectedItemId && !state.items.some(it => it.id === state.selectedItemId)) {
+                state.selectedItemId = null;
+            }
+            state.editingTextId = null;
+            renderObjectsLayer();
+        }
+
+        function undo() {
+            if (state.history.length <= 1) return;
+            clearTimeout(state.autoShapeTimer);
+            hideAutoShapeBanner();
+
+            const currentState = state.history.pop();
+            state.redoStack.push(currentState);
+            const prevState = state.history[state.history.length - 1];
+            applyHistorySnapshot(prevState);
+            updateHistoryButtons();
+            recordTimelapseSnapshot();
+        }
+
+        function redo() {
+            if (state.redoStack.length === 0) return;
+            const nextState = state.redoStack.pop();
+            state.history.push(nextState);
+            applyHistorySnapshot(nextState);
+            updateHistoryButtons();
+            recordTimelapseSnapshot();
+        }
+
+        function updateHistoryButtons() {
+            btnUndo.disabled = state.history.length <= 1;
+            btnRedo.disabled = state.redoStack.length === 0;
+        }
+
+        // ==================== 🎬 繪圖過程縮時錄影引擎 (含圖片物件與文字方塊合成) ====================
+        function recordTimelapseEvent(evt) {
+            state.timelapseEvents.push({
+                ...evt,
+                timestamp: Date.now()
+            });
+            timelapseCountBadge.textContent = state.timelapseEvents.length;
+        }
+
+        function recordTimelapseSnapshot() {
+            recordTimelapseEvent({
+                type: 'snapshot',
+                drawingDataUrl: canvas.toDataURL('image/png'),
+                items: cloneItems(state.items),
+                bgMode: state.bgMode
+            });
+        }
+
+        const tlPlayer = {
+            isPlaying: false,
+            speed: 2,
+            currentStep: 0,
+            subProgress: 0,
+            rafId: null,
+            lastFrameTime: 0,
+            offscreenDrawing: document.createElement('canvas'),
+            currentItems: [],
+            activeBgMode: 'whiteboard',
+            imageCache: new Map(),
+            isExporting: false
+        };
+
+        function preloadTimelapseAssets() {
+            const promises = [];
+            const cacheUrl = (url) => {
+                if (url && !tlPlayer.imageCache.has(url)) {
+                    const p = new Promise(resolve => {
+                        const img = new Image();
+                        img.onload = () => {
+                            tlPlayer.imageCache.set(url, img);
+                            resolve();
+                        };
+                        img.onerror = () => resolve();
+                        img.src = url;
+                    });
+                    promises.push(p);
+                }
+            };
+
+            state.timelapseEvents.forEach(evt => {
+                if (evt.drawingDataUrl) cacheUrl(evt.drawingDataUrl);
+                if (evt.items) {
+                    evt.items.forEach(it => {
+                        if (it.type === 'image' && it.src) cacheUrl(it.src);
+                    });
+                }
+            });
+            state.items.forEach(it => {
+                if (it.type === 'image' && it.src) cacheUrl(it.src);
+            });
+
+            return Promise.all(promises);
+        }
+
+        function resetTimelapseOffscreenState() {
+            const w = canvas.width;
+            const h = canvas.height;
+            tlPlayer.offscreenDrawing.width = w;
+            tlPlayer.offscreenDrawing.height = h;
+            const dCtx = tlPlayer.offscreenDrawing.getContext('2d');
+            dCtx.clearRect(0, 0, w, h);
+            tlPlayer.currentItems = [];
+            tlPlayer.activeBgMode = state.timelapseEvents[0]?.bgMode || state.bgMode;
+        }
+
+        function applyCompleteEventToOffscreen(evt) {
+            const dCtx = tlPlayer.offscreenDrawing.getContext('2d');
+            const w = tlPlayer.offscreenDrawing.width;
+            const h = tlPlayer.offscreenDrawing.height;
+
+            if (evt.type === 'bg') {
+                tlPlayer.activeBgMode = evt.bgMode;
+            } else if (evt.type === 'clear') {
+                dCtx.clearRect(0, 0, w, h);
+                if (evt.clearItems) {
+                    tlPlayer.currentItems = [];
+                }
+            } else if (evt.type === 'snapshot') {
+                if (evt.bgMode) tlPlayer.activeBgMode = evt.bgMode;
+                dCtx.clearRect(0, 0, w, h);
+                if (evt.drawingDataUrl && tlPlayer.imageCache.has(evt.drawingDataUrl)) {
+                    dCtx.drawImage(tlPlayer.imageCache.get(evt.drawingDataUrl), 0, 0, w, h);
+                }
+                tlPlayer.currentItems = cloneItems(evt.items || []);
+            } else if (evt.type === 'stroke') {
+                const pts = evt.points;
+                if (!pts || pts.length === 0) return;
+                dCtx.save();
+                configureBrushContext(dCtx, { tool: evt.tool, color: evt.color, brushSize: evt.brushSize });
+                if (pts.length === 1) {
+                    dCtx.beginPath();
+                    dCtx.arc(pts[0].x, pts[0].y, (evt.brushSize * state.dpr) / 2, 0, Math.PI * 2);
+                    dCtx.fill();
+                } else {
+                    dCtx.beginPath();
+                    dCtx.moveTo(pts[0].x, pts[0].y);
+                    for (let i = 1; i < pts.length; i++) {
+                        const midX = (pts[i - 1].x + pts[i].x) / 2;
+                        const midY = (pts[i - 1].y + pts[i].y) / 2;
+                        dCtx.quadraticCurveTo(pts[i - 1].x, pts[i - 1].y, midX, midY);
+                    }
+                    dCtx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+                    dCtx.stroke();
+                }
+                dCtx.restore();
+            } else if (evt.type === 'shape') {
+                renderShape(dCtx, evt.shapeType, evt.x1, evt.y1, evt.x2, evt.y2, {
+                    color: evt.color,
+                    brushSize: evt.brushSize,
+                    filled: evt.filled
+                });
+            }
+        }
+
+        // 將獨立圖片與文字物件渲染至目標高解析度 Canvas (用於匯出 PNG 與縮時錄影)
+        function drawItemsToCanvas(targetCtx, itemsList, imageMap = null) {
+            const dpr = state.dpr;
+            itemsList.forEach(item => {
+                const ix = item.x * dpr;
+                const iy = item.y * dpr;
+                const iw = item.width * dpr;
+                const ih = item.height * dpr;
+
+                if (item.type === 'image') {
+                    let imgEl = imageMap ? imageMap.get(item.src) : null;
+                    if (!imgEl) {
+                        const domImg = objectsLayer.querySelector(`.canvas-item[data-id="${item.id}"] img`);
+                        if (domImg && domImg.complete) imgEl = domImg;
+                    }
+                    if (imgEl) {
+                        targetCtx.save();
+                        if (item.flipX) {
+                            targetCtx.translate(ix + iw, iy);
+                            targetCtx.scale(-1, 1);
+                            targetCtx.drawImage(imgEl, 0, 0, iw, ih);
+                        } else {
+                            targetCtx.drawImage(imgEl, ix, iy, iw, ih);
+                        }
+                        targetCtx.restore();
+                    }
+                } else if (item.type === 'text' && item.text) {
+                    targetCtx.save();
+                    const fontSizePx = item.fontSize * dpr;
+                    const weight = item.bold ? '700' : '500';
+                    targetCtx.font = `${weight} ${fontSizePx}px "Inter", "Noto Sans TC", sans-serif`;
+                    targetCtx.fillStyle = item.color;
+                    targetCtx.textBaseline = 'top';
+
+                    const padX = 8 * dpr;
+                    const padY = 6 * dpr;
+                    const maxTextW = Math.max(10, iw - padX * 2);
+                    const lineHeight = fontSizePx * 1.4;
+
+                    // 自動換行排版渲染
+                    const paragraphs = item.text.split('\n');
+                    let cursorY = iy + padY;
+
+                    for (const para of paragraphs) {
+                        let line = '';
+                        for (let i = 0; i < para.length; i++) {
+                            const testLine = line + para[i];
+                            if (targetCtx.measureText(testLine).width > maxTextW && line.length > 0) {
+                                targetCtx.fillText(line, ix + padX, cursorY);
+                                line = para[i];
+                                cursorY += lineHeight;
+                            } else {
+                                line = testLine;
+                            }
+                        }
+                        targetCtx.fillText(line, ix + padX, cursorY);
+                        cursorY += lineHeight;
+                    }
+                    targetCtx.restore();
+                }
+            });
+        }
+
+        function compositeTimelapseFrame(partialEvt = null, subRatio = 1) {
+            const w = tlPlayerCanvas.width;
+            const h = tlPlayerCanvas.height;
+
+            // 1. 背景底色與方格
+            const bgInfo = bgConfig[tlPlayer.activeBgMode] || bgConfig.whiteboard;
+            tlPlayerCtx.fillStyle = bgInfo.exportColor;
+            tlPlayerCtx.fillRect(0, 0, w, h);
+
+            if (tlPlayer.activeBgMode === 'gridboard') {
+                const step = 24 * state.dpr;
+                tlPlayerCtx.strokeStyle = '#e2e8f0';
+                tlPlayerCtx.lineWidth = 1 * state.dpr;
+                tlPlayerCtx.beginPath();
+                for (let x = 0; x <= w; x += step) {
+                    tlPlayerCtx.moveTo(x, 0);
+                    tlPlayerCtx.lineTo(x, h);
+                }
+                for (let y = 0; y <= h; y += step) {
+                    tlPlayerCtx.moveTo(0, y);
+                    tlPlayerCtx.lineTo(w, y);
+                }
+                tlPlayerCtx.stroke();
+            }
+
+            // 2. 獨立圖片與文字物件層
+            drawItemsToCanvas(tlPlayerCtx, tlPlayer.currentItems, tlPlayer.imageCache);
+
+            // 3. 手繪筆跡與圖形層
+            if (partialEvt && subRatio < 1) {
+                const tempLayer = document.createElement('canvas');
+                tempLayer.width = w;
+                tempLayer.height = h;
+                const tCtx = tempLayer.getContext('2d');
+                tCtx.drawImage(tlPlayer.offscreenDrawing, 0, 0);
+
+                if (partialEvt.type === 'stroke' && partialEvt.points.length > 0) {
+                    const count = Math.max(1, Math.floor(partialEvt.points.length * subRatio));
+                    const subPts = partialEvt.points.slice(0, count);
+                    tCtx.save();
+                    configureBrushContext(tCtx, {
+                        tool: partialEvt.tool,
+                        color: partialEvt.color,
+                        brushSize: partialEvt.brushSize
+                    });
+                    if (subPts.length === 1) {
+                        tCtx.beginPath();
+                        tCtx.arc(subPts[0].x, subPts[0].y, (partialEvt.brushSize * state.dpr) / 2, 0, Math.PI * 2);
+                        tCtx.fill();
+                    } else {
+                        tCtx.beginPath();
+                        tCtx.moveTo(subPts[0].x, subPts[0].y);
+                        for (let i = 1; i < subPts.length; i++) {
+                            const midX = (subPts[i - 1].x + subPts[i].x) / 2;
+                            const midY = (subPts[i - 1].y + subPts[i].y) / 2;
+                            tCtx.quadraticCurveTo(subPts[i - 1].x, subPts[i - 1].y, midX, midY);
+                        }
+                        tCtx.stroke();
+                    }
+                    tCtx.restore();
+                } else if (partialEvt.type === 'shape') {
+                    const curX2 = partialEvt.x1 + (partialEvt.x2 - partialEvt.x1) * subRatio;
+                    const curY2 = partialEvt.y1 + (partialEvt.y2 - partialEvt.y1) * subRatio;
+                    renderShape(tCtx, partialEvt.shapeType, partialEvt.x1, partialEvt.y1, curX2, curY2, {
+                        color: partialEvt.color,
+                        brushSize: partialEvt.brushSize,
+                        filled: partialEvt.filled
+                    });
+                }
+                tlPlayerCtx.drawImage(tempLayer, 0, 0);
+            } else {
+                tlPlayerCtx.drawImage(tlPlayer.offscreenDrawing, 0, 0);
+            }
+
+            // 右下角「沙沙白板」浮水印
+            tlPlayerCtx.save();
+            tlPlayerCtx.font = `600 ${Math.max(12, Math.round(13 * state.dpr))}px "Noto Sans TC", sans-serif`;
+            tlPlayerCtx.fillStyle = tlPlayer.activeBgMode === 'blackboard' ? 'rgba(255,255,255,0.45)' : 'rgba(15,23,42,0.35)';
+            tlPlayerCtx.textAlign = 'right';
+            tlPlayerCtx.fillText('沙沙白板 · 縮時錄影', w - 16 * state.dpr, h - 14 * state.dpr);
+            tlPlayerCtx.restore();
+        }
+
+        function seekTimelapseTo(targetStep) {
+            const total = state.timelapseEvents.length;
+            const clampedStep = Math.max(0, Math.min(total, targetStep));
+            resetTimelapseOffscreenState();
+            for (let i = 0; i < clampedStep; i++) {
+                applyCompleteEventToOffscreen(state.timelapseEvents[i]);
+            }
+            tlPlayer.currentStep = clampedStep;
+            tlPlayer.subProgress = 0;
+            compositeTimelapseFrame();
+            updateTimelapseUI();
+        }
+
+        function updateTimelapseUI() {
+            const total = state.timelapseEvents.length;
+            const exactProgress = total === 0 ? 0 : Math.min(total, tlPlayer.currentStep + tlPlayer.subProgress);
+            const pct = total === 0 ? 0 : Math.round((exactProgress / total) * 100);
+
+            tlStepLabel.textContent = `${Math.min(total, tlPlayer.currentStep)} / ${total}`;
+            tlPercentLabel.textContent = `${pct}%`;
+            tlScrubber.value = pct;
+
+            if (tlPlayer.isPlaying) {
+                tlPlayPauseBtn.innerHTML = `<i data-lucide="pause" class="w-4 h-4"></i><span>暫停</span>`;
+            } else {
+                tlPlayPauseBtn.innerHTML = `<i data-lucide="play" class="w-4 h-4"></i><span>播放</span>`;
+            }
+            lucide.createIcons({ root: tlPlayPauseBtn });
+        }
+
+        function timelapseAnimationLoop(now) {
+            if (!tlPlayer.isPlaying) return;
+
+            const dt = Math.min(0.05, (now - tlPlayer.lastFrameTime) / 1000);
+            tlPlayer.lastFrameTime = now;
+
+            const total = state.timelapseEvents.length;
+            if (tlPlayer.currentStep >= total) {
+                tlPlayer.isPlaying = false;
+                updateTimelapseUI();
+                return;
+            }
+
+            const currentEvt = state.timelapseEvents[tlPlayer.currentStep];
+            const baseDuration = (currentEvt.type === 'stroke' || currentEvt.type === 'shape') ? 0.35 : 0.18;
+            tlPlayer.subProgress += (dt * tlPlayer.speed) / baseDuration;
+
+            if (tlPlayer.subProgress >= 1) {
+                applyCompleteEventToOffscreen(currentEvt);
+                tlPlayer.currentStep++;
+                tlPlayer.subProgress = 0;
+                compositeTimelapseFrame();
+            } else {
+                compositeTimelapseFrame(currentEvt, tlPlayer.subProgress);
+            }
+
+            updateTimelapseUI();
+
+            if (tlPlayer.currentStep < total) {
+                tlPlayer.rafId = requestAnimationFrame(timelapseAnimationLoop);
+            } else {
+                tlPlayer.isPlaying = false;
+                updateTimelapseUI();
+            }
+        }
+
+        function startTimelapsePlayback() {
+            const total = state.timelapseEvents.length;
+            if (total === 0) return;
+            if (tlPlayer.currentStep >= total) {
+                seekTimelapseTo(0);
+            }
+            tlPlayer.isPlaying = true;
+            tlPlayer.lastFrameTime = performance.now();
+            updateTimelapseUI();
+            tlPlayer.rafId = requestAnimationFrame(timelapseAnimationLoop);
+        }
+
+        function pauseTimelapsePlayback() {
+            tlPlayer.isPlaying = false;
+            if (tlPlayer.rafId) {
+                cancelAnimationFrame(tlPlayer.rafId);
+                tlPlayer.rafId = null;
+            }
+            updateTimelapseUI();
+        }
+
+        async function openTimelapseModal() {
+            if (state.timelapseEvents.length === 0) {
+                showToast('畫布目前還沒有作畫紀錄，先畫幾筆或放上圖片吧！');
+                return;
+            }
+
+            commitTextEditing();
+            tlPlayerCanvas.width = canvas.width;
+            tlPlayerCanvas.height = canvas.height;
+            tlSubtitle.textContent = `共記錄 ${state.timelapseEvents.length} 個繪圖步驟`;
+
+            timelapseModal.classList.remove('hidden');
+            timelapseModal.classList.add('flex');
+
+            await preloadTimelapseAssets();
+            seekTimelapseTo(0);
+            startTimelapsePlayback();
+        }
+
+        function closeTimelapseModal() {
+            if (tlPlayer.isExporting) return;
+            pauseTimelapsePlayback();
+            timelapseModal.classList.add('hidden');
+            timelapseModal.classList.remove('flex');
+        }
+
+        async function exportTimelapseVideo() {
+            if (tlPlayer.isExporting || state.timelapseEvents.length === 0) return;
+
+            if (typeof MediaRecorder === 'undefined' || !tlPlayerCanvas.captureStream) {
+                showToast('您的瀏覽器不支援直接錄製影片，請改用新版 Chrome / Edge / Safari');
+                return;
+            }
+
+            pauseTimelapsePlayback();
+            tlPlayer.isExporting = true;
+            tlRecordingOverlay.classList.remove('hidden');
+            tlRecordingOverlay.classList.add('flex');
+            tlRecordingPercent.textContent = '準備錄製中 0%';
+
+            try {
+                await preloadTimelapseAssets();
+                seekTimelapseTo(0);
+
+                const stream = tlPlayerCanvas.captureStream(30);
+                const mimeTypes = [
+                    'video/webm;codecs=vp9',
+                    'video/webm;codecs=vp8',
+                    'video/webm',
+                    'video/mp4'
+                ];
+                const supportedMime = mimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || '';
+                const recorder = supportedMime ? new MediaRecorder(stream, { mimeType: supportedMime, videoBitsPerSecond: 3500000 }) : new MediaRecorder(stream);
+                const chunks = [];
+
+                recorder.ondataavailable = (e) => {
+                    if (e.data && e.data.size > 0) chunks.push(e.data);
+                };
+
+                const recordingFinished = new Promise(resolve => {
+                    recorder.onstop = resolve;
+                });
+
+                recorder.start();
+
+                const total = state.timelapseEvents.length;
+                const targetTotalFrames = Math.min(270, Math.max(90, total * 8));
+                const framesPerStep = Math.max(2, Math.round(targetTotalFrames / total));
+
+                for (let step = 0; step < total; step++) {
+                    const evt = state.timelapseEvents[step];
+                    const subFrames = (evt.type === 'stroke' || evt.type === 'shape') ? framesPerStep : 3;
+
+                    for (let f = 1; f <= subFrames; f++) {
+                        const ratio = f / subFrames;
+                        if (ratio >= 1) {
+                            applyCompleteEventToOffscreen(evt);
+                            compositeTimelapseFrame();
+                        } else {
+                            compositeTimelapseFrame(evt, ratio);
+                        }
+                        tlPlayer.currentStep = step;
+                        tlPlayer.subProgress = ratio;
+                        updateTimelapseUI();
+
+                        const overallPct = Math.round(((step + ratio) / total) * 100);
+                        tlRecordingPercent.textContent = `錄製進度 ${overallPct}%`;
+                        await new Promise(r => setTimeout(r, 25));
+                    }
+                }
+
+                tlPlayer.currentStep = total;
+                tlPlayer.subProgress = 0;
+                compositeTimelapseFrame();
+                updateTimelapseUI();
+                tlRecordingPercent.textContent = '正在封裝影片檔 100%';
+                await new Promise(r => setTimeout(r, 900));
+
+                recorder.stop();
+                await recordingFinished;
+
+                const isMp4 = supportedMime.includes('mp4');
+                const ext = isMp4 ? 'mp4' : 'webm';
+                const blob = new Blob(chunks, { type: supportedMime || 'video/webm' });
+                const url = URL.createObjectURL(blob);
+
+                const link = document.createElement('a');
+                const now = new Date();
+                const datePart = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+                const timePart = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+                link.download = `沙沙白板_縮時_${datePart}_${timePart}.${ext}`;
+                link.href = url;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+
+                showToast('🎬 縮時錄影影片已成功下載！');
+            } catch (err) {
+                console.error('匯出縮時影片失敗:', err);
+                showToast('匯出影片時發生錯誤，請稍後再試');
+            } finally {
+                tlPlayer.isExporting = false;
+                tlRecordingOverlay.classList.add('hidden');
+                tlRecordingOverlay.classList.remove('flex');
+            }
+        }
+
+        // ==================== 🖼️ 批量上傳多張圖片與專案開啟/儲存/匯出 ====================
+        function isCanvasBlank(targetCanvas) {
+            const targetCtx = targetCanvas.getContext('2d');
+            const pixelBuffer = new Uint32Array(
+                targetCtx.getImageData(0, 0, targetCanvas.width, targetCanvas.height).data.buffer
+            );
+            return !pixelBuffer.some(color => color !== 0);
+        }
+
+        function handleSelectedFiles(fileList) {
+            if (!fileList || fileList.length === 0) return;
+            const files = Array.from(fileList);
+
+            // 檢查是否包含 .shasha 或 .json 專案檔
+            const projectFile = files.find(f => {
+                const name = (f.name || '').toLowerCase();
+                return name.endsWith('.shasha') || name.endsWith('.json') || f.type === 'application/json';
+            });
+
+            if (projectFile) {
+                if (!isCanvasBlank(canvas) || state.items.length > 0) {
+                    state.pendingProjectFile = projectFile;
+                    importModal.classList.remove('hidden');
+                    importModal.classList.add('flex');
+                } else {
+                    loadShashaProjectFile(projectFile);
+                }
+                return;
+            }
+
+            // 篩選出所有圖片檔並批量匯入為獨立可調整大小的物件
+            const imageFiles = files.filter(f =>
+                f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(f.name || '')
+            );
+
+            if (imageFiles.length === 0) {
+                showToast('請選擇圖片檔（PNG/JPG/WebP/SVG）或 .shasha 專案檔');
+                return;
+            }
+
+            batchImportImages(imageFiles);
+        }
+
+        // 一次批量匯入多張圖片，自動階梯錯位/網格排列並切換至選取工具方便調整大小
+        function batchImportImages(imageFiles) {
+            commitTextEditing();
+
+            const loadedPromises = imageFiles.map((file) => {
+                return new Promise((resolve) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        const img = new Image();
+                        img.onload = () => {
+                            resolve({
+                                name: file.name,
+                                src: e.target.result,
+                                naturalWidth: img.naturalWidth || img.width || 300,
+                                naturalHeight: img.naturalHeight || img.height || 300
+                            });
+                        };
+                        img.onerror = () => resolve(null);
+                        img.src = e.target.result;
+                    };
+                    reader.onerror = () => resolve(null);
+                    reader.readAsDataURL(file);
+                });
+            });
+
+            Promise.all(loadedPromises).then((results) => {
+                const validImages = results.filter(Boolean);
+                if (validImages.length === 0) {
+                    showToast('圖片載入失敗，請確認檔案格式');
+                    return;
+                }
+
+                // 計算目前可視區域中心點在畫布上的邏輯座標
+                const viewportRect = viewport.getBoundingClientRect();
+                const viewCenterX = ((viewportRect.width / 2) - state.panX) / state.scale;
+                const viewCenterY = ((viewportRect.height / 2) - state.panY) / state.scale;
+
+                const total = validImages.length;
+                // 若一次上傳多張圖片，自動計算合適縮放上限並以階梯錯開方式整齊排列
+                const maxInitDim = total === 1
+                    ? Math.min(state.logicalWidth * 0.48, state.logicalHeight * 0.48, 360)
+                    : Math.min(state.logicalWidth * 0.34, state.logicalHeight * 0.34, 240);
+
+                const cascadeStep = Math.min(34, Math.max(20, Math.round(140 / Math.max(total, 1))));
+                const totalOffsetSpan = (total - 1) * cascadeStep;
+
+                let lastAddedId = null;
+
+                validImages.forEach((imgData, idx) => {
+                    const scale = Math.min(1, maxInitDim / Math.max(imgData.naturalWidth, imgData.naturalHeight));
+                    const initW = Math.max(60, Math.round(imgData.naturalWidth * scale));
+                    const initH = Math.max(60, Math.round(imgData.naturalHeight * scale));
+
+                    const offset = (idx * cascadeStep) - (totalOffsetSpan / 2);
+                    const rawX = viewCenterX - (initW / 2) + offset;
+                    const rawY = viewCenterY - (initH / 2) + offset;
+
+                    const clampedX = Math.max(12, Math.min(state.logicalWidth - initW - 12, rawX));
+                    const clampedY = Math.max(12, Math.min(state.logicalHeight - initH - 12, rawY));
+
+                    const newImgItem = {
+                        id: generateId('img'),
+                        type: 'image',
+                        name: imgData.name,
+                        src: imgData.src,
+                        x: clampedX,
+                        y: clampedY,
+                        width: initW,
+                        height: initH,
+                        flipX: false,
+                        locked: false
+                    };
+
+                    state.items.push(newImgItem);
+                    lastAddedId = newImgItem.id;
+                });
+
+                state.selectedItemId = lastAddedId;
+                setTool('select');
+                renderObjectsLayer();
+                saveHistoryState();
+                recordTimelapseSnapshot();
+
+                if (validImages.length === 1) {
+                    showToast('已上傳圖片！拖曳四角圓點可等比例放大縮小');
+                } else {
+                    showToast(`已一次上傳 ${validImages.length} 張圖片！點選任一張即可拖曳移動與調整大小`);
+                }
+            });
+        }
+
+        function loadShashaProjectFile(file) {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const project = JSON.parse(e.target.result);
+                    if (!project || project.app !== 'shasha-whiteboard') {
+                        showToast('檔案格式不符，請選擇沙沙白板 .shasha 專案檔');
+                        return;
+                    }
+
+                    if (project.bgMode && bgConfig[project.bgMode]) {
+                        setBackgroundMode(project.bgMode, true);
+                    }
+
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+
+                    const restoredItems = Array.isArray(project.items) ? cloneItems(project.items) : [];
+
+                    // 向下相容舊版單一底圖專案檔
+                    if (project.bgImageDataUrl && restoredItems.length === 0) {
+                        restoredItems.unshift({
+                            id: generateId('img'),
+                            type: 'image',
+                            name: project.bgImageName || '舊版底圖',
+                            src: project.bgImageDataUrl,
+                            x: 20,
+                            y: 20,
+                            width: Math.max(200, state.logicalWidth - 40),
+                            height: Math.max(200, state.logicalHeight - 40),
+                            flipX: false,
+                            locked: false
+                        });
+                    }
+
+                    const finishRestore = () => {
+                        state.items = restoredItems;
+                        state.selectedItemId = null;
+                        state.editingTextId = null;
+                        resetViewTransform(false);
+                        renderObjectsLayer();
+                        saveHistoryState();
+                        recordTimelapseSnapshot();
+                        showToast(`已成功載入專案「${file.name}」！`);
+                    };
+
+                    if (project.drawingDataUrl) {
+                        const img = new Image();
+                        img.onload = () => {
+                            const scale = Math.min(1, canvas.width / img.width, canvas.height / img.height);
+                            const drawW = img.width * scale;
+                            const drawH = img.height * scale;
+                            const offsetX = (canvas.width - drawW) / 2;
+                            const offsetY = (canvas.height - drawH) / 2;
+                            ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+                            finishRestore();
+                        };
+                        img.onerror = () => finishRestore();
+                        img.src = project.drawingDataUrl;
+                    } else {
+                        finishRestore();
+                    }
+                } catch (err) {
+                    console.error('解析專案檔失敗:', err);
+                    showToast('無法解析專案檔，請確認檔案是否完整');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function saveProjectFile() {
+            try {
+                commitTextEditing();
+                const projectData = {
+                    app: 'shasha-whiteboard',
+                    version: 4,
+                    savedAt: new Date().toISOString(),
+                    bgMode: state.bgMode,
+                    items: cloneItems(state.items),
+                    drawingDataUrl: canvas.toDataURL('image/png')
+                };
+
+                const blob = new Blob([JSON.stringify(projectData)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+
+                const link = document.createElement('a');
+                const now = new Date();
+                const datePart = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+                const timePart = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+                link.download = `沙沙白板專案_${datePart}_${timePart}.shasha`;
+                link.href = url;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+
+                showToast('已儲存 .shasha 專案檔，下次開啟可繼續調整圖片與文字！');
+            } catch (err) {
+                console.error('儲存專案失敗:', err);
+                showToast('儲存專案檔時發生錯誤');
+            }
+        }
+
+        function exportToPNG() {
+            try {
+                commitTextEditing();
+                const exportCanvas = document.createElement('canvas');
+                exportCanvas.width = canvas.width;
+                exportCanvas.height = canvas.height;
+                const exportCtx = exportCanvas.getContext('2d');
+
+                // 1. 背景底色與網格
+                const currentBg = bgConfig[state.bgMode];
+                exportCtx.fillStyle = currentBg.exportColor;
+                exportCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+                if (state.bgMode === 'gridboard') {
+                    const step = 24 * state.dpr;
+                    exportCtx.strokeStyle = '#e2e8f0';
+                    exportCtx.lineWidth = 1 * state.dpr;
+                    exportCtx.beginPath();
+                    for (let x = 0; x <= exportCanvas.width; x += step) {
+                        exportCtx.moveTo(x, 0);
+                        exportCtx.lineTo(x, exportCanvas.height);
+                    }
+                    for (let y = 0; y <= exportCanvas.height; y += step) {
+                        exportCtx.moveTo(0, y);
+                        exportCtx.lineTo(exportCanvas.width, y);
+                    }
+                    exportCtx.stroke();
+                }
+
+                // 2. 獨立可調整圖片與文字方塊物件
+                drawItemsToCanvas(exportCtx, state.items);
+
+                // 3. 手繪筆跡與幾何圖形層
+                exportCtx.drawImage(canvas, 0, 0);
+
+                const dataURL = exportCanvas.toDataURL('image/png');
+                const link = document.createElement('a');
+                const now = new Date();
+                const datePart = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+                const timePart = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+                link.download = `沙沙白板_${datePart}_${timePart}.png`;
+                link.href = dataURL;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+
+                showToast('完整作品已成功匯出為 PNG 圖片！');
+            } catch (err) {
+                console.error('匯出失敗:', err);
+                showToast('匯出圖片時發生錯誤');
+            }
+        }
+
+        let toastTimer;
+        function showToast(message) {
+            toastMsg.textContent = message;
+            toastEl.classList.remove('opacity-0', '-translate-y-2');
+            toastEl.classList.add('opacity-100', 'translate-y-0');
+
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toastEl.classList.remove('opacity-100', 'translate-y-0');
+                toastEl.classList.add('opacity-0', '-translate-y-2');
+            }, 2500);
+        }
+
+        // ==================== 事件監聽綁定 ====================
+        bgModeBtns.forEach(btn => {
+            btn.addEventListener('click', () => setBackgroundMode(btn.dataset.bg));
+        });
+
+        btnAutoShapeToggle.addEventListener('click', toggleAutoShape);
+        btnRevertHanddrawn.addEventListener('click', revertLastAutoShape);
+
+        // 縮時錄影 Modal 事件
+        btnTimelapse.addEventListener('click', openTimelapseModal);
+        tlCloseBtn.addEventListener('click', closeTimelapseModal);
+        timelapseModal.addEventListener('click', (e) => {
+            if (e.target === timelapseModal) closeTimelapseModal();
+        });
+
+        tlPlayPauseBtn.addEventListener('click', () => {
+            if (tlPlayer.isPlaying) {
+                pauseTimelapsePlayback();
+            } else {
+                startTimelapsePlayback();
+            }
+        });
+
+        tlReplayBtn.addEventListener('click', () => {
+            pauseTimelapsePlayback();
+            seekTimelapseTo(0);
+            startTimelapsePlayback();
+        });
+
+        tlScrubber.addEventListener('input', (e) => {
+            pauseTimelapsePlayback();
+            const pct = parseInt(e.target.value, 10) / 100;
+            const targetStep = Math.round(pct * state.timelapseEvents.length);
+            seekTimelapseTo(targetStep);
+        });
+
+        tlSpeedBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                tlPlayer.speed = parseFloat(btn.dataset.speed);
+                tlSpeedBtns.forEach(b => {
+                    b.classList.remove('bg-white', 'text-indigo-600', 'shadow-xs');
+                    b.classList.add('text-slate-600');
+                });
+                btn.classList.add('bg-white', 'text-indigo-600', 'shadow-xs');
+                btn.classList.remove('text-slate-600');
+            });
+        });
+
+        tlExportVideoBtn.addEventListener('click', exportTimelapseVideo);
+
+        // 滑鼠繪圖與平移
+        viewport.addEventListener('mousedown', (e) => {
+            if (e.button === 1) e.preventDefault();
+            handlePointerDown(e.clientX, e.clientY, e.button === 1);
+        });
+
+        window.addEventListener('mousemove', (e) => handlePointerMove(e.clientX, e.clientY));
+        window.addEventListener('mouseup', () => handlePointerUp());
+
+        // 滑鼠滾輪縮放
+        viewport.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const zoomIntensity = e.ctrlKey ? 0.012 : 0.0018;
+            const scaleFactor = Math.exp(-e.deltaY * zoomIntensity);
+            zoomAtPoint(state.scale * scaleFactor, e.clientX, e.clientY);
+        }, { passive: false });
+
+        // 手機與平板觸控事件 (單指繪圖/操作 + 雙指縮放與平移)
+        viewport.addEventListener('touchstart', (e) => {
+            if (state.editingTextId) return;
+            if (e.cancelable) e.preventDefault();
+
+            if (e.touches.length === 2) {
+                if (state.isDrawing) {
+                    state.isDrawing = false;
+                    previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                    if (state.history.length > 0) {
+                        applyHistorySnapshot(state.history[state.history.length - 1]);
+                    }
+                }
+                state.itemDragState = null;
+                state.isPanning = false;
+                state.isPinching = true;
+
+                const t1 = e.touches[0];
+                const t2 = e.touches[1];
+                state.pinchStartDist = getTouchDistance(t1, t2);
+                state.pinchStartScale = state.scale;
+                state.pinchStartCenter = getTouchCenter(t1, t2);
+                state.pinchStartPan = { x: state.panX, y: state.panY };
+            } else if (e.touches.length === 1 && !state.isPinching) {
+                const t = e.touches[0];
+                handlePointerDown(t.clientX, t.clientY, false);
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchmove', (e) => {
+            if (state.editingTextId) return;
+            if (e.cancelable) e.preventDefault();
+
+            if (e.touches.length === 2 && state.isPinching) {
+                const t1 = e.touches[0];
+                const t2 = e.touches[1];
+                const currentDist = getTouchDistance(t1, t2);
+                const currentCenter = getTouchCenter(t1, t2);
+
+                if (state.pinchStartDist > 0) {
+                    const rawScale = state.pinchStartScale * (currentDist / state.pinchStartDist);
+                    const newScale = Math.min(state.maxScale, Math.max(state.minScale, rawScale));
+
+                    const viewportRect = viewport.getBoundingClientRect();
+                    const startFocusX = state.pinchStartCenter.x - viewportRect.left;
+                    const startFocusY = state.pinchStartCenter.y - viewportRect.top;
+                    const curFocusX = currentCenter.x - viewportRect.left;
+                    const curFocusY = currentCenter.y - viewportRect.top;
+
+                    const canvasLogicX = (startFocusX - state.pinchStartPan.x) / state.pinchStartScale;
+                    const canvasLogicY = (startFocusY - state.pinchStartPan.y) / state.pinchStartScale;
+
+                    state.scale = newScale;
+                    state.panX = curFocusX - canvasLogicX * newScale;
+                    state.panY = curFocusY - canvasLogicY * newScale;
+                    applyStageTransform();
+                }
+            } else if (e.touches.length === 1 && !state.isPinching) {
+                const t = e.touches[0];
+                handlePointerMove(t.clientX, t.clientY);
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchend', (e) => {
+            if (state.editingTextId) return;
+            if (e.cancelable) e.preventDefault();
+            if (e.touches.length < 2) state.isPinching = false;
+            if (e.touches.length === 0) handlePointerUp();
+        }, { passive: false });
+
+        viewport.addEventListener('touchcancel', () => {
+            state.isPinching = false;
+            handlePointerUp();
+        });
+
+        // 批量上傳圖片 / 開啟舊檔、存專案與匯出事件
+        btnOpenFile.addEventListener('click', () => {
+            fileInput.value = '';
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files.length > 0) {
+                handleSelectedFiles(e.target.files);
+            }
+        });
+
+        btnSaveProject.addEventListener('click', saveProjectFile);
+        btnExport.addEventListener('click', exportToPNG);
+
+        // 載入專案確認對話框事件
+        importCancel.addEventListener('click', () => {
+            state.pendingProjectFile = null;
+            importModal.classList.add('hidden');
+            importModal.classList.remove('flex');
+        });
+
+        importReplace.addEventListener('click', () => {
+            const file = state.pendingProjectFile;
+            state.pendingProjectFile = null;
+            importModal.classList.add('hidden');
+            importModal.classList.remove('flex');
+            if (file) loadShashaProjectFile(file);
+        });
+
+        importModal.addEventListener('click', (e) => {
+            if (e.target === importModal) {
+                state.pendingProjectFile = null;
+                importModal.classList.add('hidden');
+                importModal.classList.remove('flex');
+            }
+        });
+
+        // 拖曳多張圖片或專案檔開啟
+        let dragCounter = 0;
+        window.addEventListener('dragenter', (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+                e.preventDefault();
+                dragCounter++;
+                dropOverlay.classList.remove('hidden');
+                dropOverlay.classList.add('flex');
+            }
+        });
+
+        window.addEventListener('dragover', (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+                e.preventDefault();
+            }
+        });
+
+        window.addEventListener('dragleave', (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+                dragCounter = Math.max(0, dragCounter - 1);
+                if (dragCounter === 0) {
+                    dropOverlay.classList.add('hidden');
+                    dropOverlay.classList.remove('flex');
+                }
+            }
+        });
+
+        window.addEventListener('drop', (e) => {
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                e.preventDefault();
+                dragCounter = 0;
+                dropOverlay.classList.add('hidden');
+                dropOverlay.classList.remove('flex');
+                handleSelectedFiles(e.dataTransfer.files);
+            }
+        });
+
+        // 工具按鈕、縮放按鈕、色盤與滑桿
+        toolBtns.forEach(btn => {
+            btn.addEventListener('click', () => setTool(btn.dataset.tool));
+        });
+
+        btnFillStroke.addEventListener('click', () => setShapeFilled(false));
+        btnFillSolid.addEventListener('click', () => setShapeFilled(true));
+
+        btnZoomIn.addEventListener('click', () => stepZoom(1.25));
+        btnZoomOut.addEventListener('click', () => stepZoom(0.8));
+        btnZoomReset.addEventListener('click', () => resetViewTransform(true));
+
+        colorBtns.forEach(btn => {
+            btn.addEventListener('click', () => selectColor(btn.dataset.color, btn));
+        });
+
+        customColorPicker.addEventListener('input', (e) => selectColor(e.target.value, null));
+        brushSlider.addEventListener('input', (e) => updateBrushSize(e.target.value));
+
+        btnUndo.addEventListener('click', undo);
+        btnRedo.addEventListener('click', redo);
+
+        // 清空畫布對話框
+        btnClear.addEventListener('click', () => {
+            commitTextEditing();
+            if (state.items.length > 0) {
+                clearModalDesc.textContent = '目前畫布上有上傳的圖片或文字方塊，您可以選擇「僅清筆跡」保留圖片與文字，或「全部清空」一併清除。';
+                modalClearDrawingOnly.classList.remove('hidden');
+            } else {
+                clearModalDesc.textContent = '清空後將清除目前畫面上的所有筆跡與圖案（可透過「復原」救回）。';
+                modalClearDrawingOnly.classList.add('hidden');
+            }
+            clearModal.classList.remove('hidden');
+            clearModal.classList.add('flex');
+        });
+
+        modalCancel.addEventListener('click', () => {
+            clearModal.classList.add('hidden');
+            clearModal.classList.remove('flex');
+        });
+
+        modalClearDrawingOnly.addEventListener('click', () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            saveHistoryState();
+            recordTimelapseEvent({ type: 'clear', clearItems: false });
+            clearModal.classList.add('hidden');
+            clearModal.classList.remove('flex');
+            showToast('已清空所有手繪筆跡（已保留圖片與文字）');
+        });
+
+        modalConfirm.addEventListener('click', () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            state.items = [];
+            state.selectedItemId = null;
+            state.editingTextId = null;
+            renderObjectsLayer();
+            saveHistoryState();
+            recordTimelapseEvent({ type: 'clear', clearItems: true });
+            clearModal.classList.add('hidden');
+            clearModal.classList.remove('flex');
+            showToast('畫布已全部清空');
+        });
+
+        clearModal.addEventListener('click', (e) => {
+            if (e.target === clearModal) {
+                clearModal.classList.add('hidden');
+                clearModal.classList.remove('flex');
+            }
+        });
+
+        // 鍵盤快捷鍵
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Shift') state.isShiftPressed = true;
+
+            const isTyping = (document.activeElement && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT'));
+            if (isTyping) return;
+
+            if (e.code === 'Space' && !e.repeat) {
+                e.preventDefault();
+                state.isSpacePressed = true;
+                viewport.classList.add('cursor-grab');
+            } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedItemId) {
+                e.preventDefault();
+                deleteItemById(state.selectedItemId);
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                e.shiftKey ? redo() : undo();
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+                e.preventDefault();
+                redo();
+            } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+                e.preventDefault();
+                stepZoom(1.25);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+                e.preventDefault();
+                stepZoom(0.8);
+            } else if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+                e.preventDefault();
+                resetViewTransform(true);
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'Shift') state.isShiftPressed = false;
+            if (e.code === 'Space') {
+                state.isSpacePressed = false;
+                if (state.tool !== 'pan') {
+                    viewport.classList.remove('cursor-grab', 'cursor-grabbing');
+                }
+            }
+        });
+
+        window.addEventListener('resize', handleWindowResize);
+
+        window.onload = function () {
+            initCanvasSize();
+            saveHistoryState();
+            setTool('pen');
+        };
+    </script>
+</body>
+</html>
